@@ -37,7 +37,10 @@ impl Doc {
                 continue;
             }
             if line.trim().is_empty() && tag.is_none() {
-                head.push(String::new());
+                // A run of blank comment lines is one paragraph break, not several.
+                if !head.last().is_some_and(|last| last.is_empty()) {
+                    head.push(String::new());
+                }
                 continue;
             }
             match &mut tag {
@@ -124,7 +127,11 @@ fn clean(raw: &str) -> Vec<String> {
         raw.strip_prefix("/**").or_else(|| raw.strip_prefix("/*")).unwrap_or(raw).strip_suffix("*/").unwrap_or(raw);
     for line in body.lines() {
         let line = line.trim();
-        let line = line.strip_prefix("*").unwrap_or(line).strip_prefix(' ').unwrap_or(line);
+        // A paragraph marker is stripped with the one space the text keeps after it.
+        let line = match line.strip_prefix('*') {
+            Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
+            None => line,
+        };
         out.push(line.to_string());
     }
     // Drop the leading blank line and the trailing indent of `/**\n * text\n */`.

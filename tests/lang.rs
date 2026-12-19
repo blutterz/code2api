@@ -330,3 +330,22 @@ fn kotlin_companion_object_holds_its_own_members() {
     assert_eq!(companion.props().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["HEX", "width"]);
     assert!(companion.fns().any(|f| f.name == "of"), "and its functions stay with it");
 }
+
+/// The reported Kotlin failure: doc text that keeps the comment's own paragraph markers.
+#[test]
+fn a_doc_paragraph_marker_is_not_part_of_the_text() {
+    let src = "public class A {\n\
+                   /**\n\
+                    * 一。\n\
+                    *\n\
+                    * 二段\n\
+                    *  \n\
+                    * 三段\n\
+                    */\n\
+                   private String a;\n\
+               }\n";
+    let c = class(src, false);
+    let doc = prop(&c, "a").doc.clone().expect("the comment on the field");
+    assert_eq!(doc.summary, "一。");
+    assert_eq!(doc.describe(), "一。\n\n二段\n\n三段", "the `*` that only marks a new paragraph is dropped");
+}
