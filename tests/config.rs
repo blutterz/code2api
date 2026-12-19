@@ -67,6 +67,26 @@ method.return[#ajaxResult]=groovy: "com.demo.R<" + helper.resolveLink(it.doc("aj
     assert_eq!(b.notes().len(), 3, "folder.name, api.name, method.return");
 }
 
+/// A marker key restates what the plugin already honours; an enum key is advice, not an error.
+#[test]
+fn doc_tag_keys_load_rather_than_warn() {
+    let src = "ignore=#ignore\n\
+               allow=#allow\n\
+               enum.use.by.type=true\n\
+               enum.use.custom[com.demo.SpeakerLightMode]=value\n\
+               method.doc=#method\n";
+    let b = book(src);
+    assert_eq!(
+        b.notes().iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
+        vec![
+            Key::Noted("enum.use.by.type".to_string()),
+            Key::Noted("enum.use.custom".to_string()),
+            Key::Noted("method.doc".to_string()),
+        ],
+        "`ignore` and `allow` name the tags that work without a rule, so nothing is noted for them"
+    );
+}
+
 /// The precedence the previous plugin had none of: code intent, exact rule, bare name.
 #[test]
 fn code_intent_versus_file_rules() {

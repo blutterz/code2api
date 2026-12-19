@@ -524,6 +524,9 @@ fn key_of(key: &str, native: bool) -> Option<Key> {
         "allow.method" | "method.allow" => Key::Allow(What::Method),
         "allow.path" | "path.allow" => Key::Allow(What::Path),
         "ignore.annotation" => Key::Annotation,
+        // These two only restate the doc tag names the plugin honours on its own, so the line
+        // is accepted and nothing more follows from it.
+        "ignore" | "allow" => return Some(Key::Option(key.to_string())),
         "field.name" => Key::Attr(Attr::FieldName),
         "field.type" => Key::Attr(Attr::FieldType),
         "field.readonly" => Key::Attr(Attr::FieldReadonly),
@@ -551,8 +554,11 @@ const NOTED: &[&str] = &[
     "class.doc",
     "field.doc",
     "field.mock",
+    "method.doc",
     "method.description",
     "method.return",
+    "enum.use.by.type",
+    "enum.use.custom",
     "method.additional.header",
     "method.defaultContentType",
     "method.request.replace",
