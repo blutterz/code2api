@@ -1,0 +1,73 @@
+{
+  "properties": {
+    "server": {
+      "type": "string",
+      "title": "Apifox 服务器",
+      "group": "身份认证",
+      "presentation": "radio",
+      "enum": ["saas", "private"],
+      "default": "saas",
+      "enumOptions": [
+        { "value": "saas", "label": "公网 SaaS", "description": "api.apifox.com" },
+        { "value": "private", "label": "私有化部署", "description": "用下面填写的那台服务器" }
+      ]
+    },
+    "baseUrl": {
+      "type": "string",
+      "title": "服务器地址",
+      "group": "身份认证",
+      "default": "https://api.apifox.com",
+      "description": "填 https 地址。应用后 IDE 会问你是否允许插件访问这台服务器。",
+      "when": { "key": "server", "equals": "private" }
+    },
+    "projectId": {
+      "type": "string",
+      "title": "Apifox 项目 ID",
+      "group": "导入",
+      "default": "",
+      "description": "在 Apifox 网页版的项目设置里可以看到。留空则上传时问你一次，之后记住。"
+    },
+    "folder": {
+      "type": "string",
+      "title": "接口导入到",
+      "group": "导入",
+      "default": "",
+      "description": "接口在 Apifox 里的上级目录，例如 后端/demo；留空放在根目录。每个控制器仍是它下面的一个目录。"
+    },
+    "overwrite": {
+      "type": "string",
+      "title": "匹配到相同接口时",
+      "group": "导入",
+      "presentation": "radio",
+      "enum": ["ASK", "AUTO_MERGE", "OVERWRITE_EXISTING", "KEEP_EXISTING", "CREATE_NEW"],
+      "default": "ASK",
+      "enumOptions": [
+        {
+          "value": "ASK",
+          "label": "每次问我",
+          "description": "第一次回答后记住；用「清除记住的答案」可以重新问"
+        },
+        {
+          "value": "AUTO_MERGE",
+          "label": "自动合并",
+          "description": "保留 Apifox 里手工补充的内容，写入源码里有的部分"
+        },
+        {
+          "value": "OVERWRITE_EXISTING",
+          "label": "覆盖所有字段",
+          "description": "以源码为准重写已存在的接口"
+        },
+        {
+          "value": "KEEP_EXISTING",
+          "label": "跳过已有",
+          "description": "只新增 Apifox 里还没有的接口"
+        },
+        {
+          "value": "CREATE_NEW",
+          "label": "另建新的",
+          "description": "已存在的保留，重复的接口另建一份"
+        }
+      ]
+    }
+  }
+}

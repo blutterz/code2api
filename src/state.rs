@@ -1,0 +1,194 @@
+//! The project as the scanner sees it, read through the host.
+//!
+//! `resolve::Sources` is the only way the layers below reach the filesystem, and this is the one
+//! implementation that asks the IDE: files listed by glob, read as the editor holds them. It also
+//! turns a scan into the rows the Endpoints panel lists, validating each against what the host
+//! accepts so one unreadable route cannot drop the rest of the project's with it.
+
+use crate::lang::issue::Issue;
+use crate::resolve::{Config, Index, Sources, is_build_output};
+use crate::route::{Route, scan};
+use openidea_plugin::endpoints::Endpoint;
+use openidea_plugin::{Error, Location, Position, Project, Range};
+use std::collections::BTreeSet;
+
+/// Source files read per project. Past this a scan keeps the files it listed and says so, rather
+/// than failing: a huge tree is still worth half a route list.
+const SOURCE_LIMIT: u32 = 5000;
+/// Config and rules files read per project.
+const SETTINGS_LIMIT: u32 = 500;
+
+/// The host's limits for one endpoint. Longer than these, the route is left out of the panel.
+const MAX_PATH: usize = 8192;
+
+/// What a scan found: the routes, and the files that cost a complaint on the way.
+pub struct Report {
+    pub routes: Vec<Route>,
+    pub issues: Vec<Issue>,
+    /// Sources parsed.
+    pub files: usize,
+}
+
+impl Report {
+    /// One line saying what the scan is worth, for the command's message and the panel's header.
+    pub fn summary(&self) -> String {
+        let controllers: BTreeSet<&str> = self.routes.iter().map(|r| r.class.as_str()).collect();
+        let mut out = format!(
+            "{} 个接口，来自 {} 个控制器（已解析 {} 个源文件）",
+            self.routes.len(),
+            controllers.len(),
+            self.files
+        );
+        if !self.issues.is_empty() {
+            out.push_str(&format!("，{} 条提示", self.issues.len()));
+        }
+        out
+    }
+}
+
+/// The files a scan reads: handlers and the sources their constants live in, the Spring config
+/// their `${…}` placeholders name, and the rules files that decide what stays out.
+const GLOBS: &[(&str, u32)] = &[
+    ("**/*.java", SOURCE_LIMIT),
+    ("**/*.kt", SOURCE_LIMIT),
+    ("**/*.kts", SOURCE_LIMIT),
+    ("**/application*.yml", SETTINGS_LIMIT),
+    ("**/application*.yaml", SETTINGS_LIMIT),
+    ("**/application*.properties", SETTINGS_LIMIT),
+    ("**/bootstrap*.yml", SETTINGS_LIMIT),
+    ("**/bootstrap*.yaml", SETTINGS_LIMIT),
+    ("**/bootstrap*.properties", SETTINGS_LIMIT),
+    ("**/.apifox-helper.properties", SETTINGS_LIMIT),
+    ("**/.code2api.properties", SETTINGS_LIMIT),
+];
+
+/// One open project: its file list, and reads through the host.
+pub struct Host {
+    project: Project,
+    /// The root, with `/` separators and no trailing one.
+    root: String,
+    /// `(project-relative, as the host reported it)` for every file the scan may read.
+    files: Vec<(String, String)>,
+}
+
+impl Host {
+    /// Lists what a scan needs. Needs `project.read`.
+    pub fn open(project: Project) -> Result<Self, Error> {
+        let root = normalized(&project.root()?);
+        let mut files: Vec<(String, String)> = Vec::new();
+        for (glob, limit) in GLOBS {
+            for path in project.find_files(glob, *limit)? {
+                let host_path = normalized(&path);
+                let relative = host_path.strip_prefix(&root).unwrap_or(&host_path).trim_start_matches('/').to_string();
+                if is_build_output(&relative) || files.iter().any(|(r, _)| r == &relative) {
+                    continue;
+                }
+                files.push((relative, path));
+            }
+        }
+        files.sort();
+        Ok(Self { project, root, files })
+    }
+
+    /// The project's own folder name, which is what an uploaded document is called after.
+    pub fn name(&self) -> &str {
+        self.root.rsplit('/').next().unwrap_or(&self.root)
+    }
+
+    /// The routes a right-click covers: one controller's, one package's, or — with nothing selected
+    /// — the whole project's. A path is matched as a file or as a directory, whichever it is.
+    pub fn scoped(&self, routes: &[Route], selected: &[String]) -> Vec<Route> {
+        if selected.is_empty() {
+            return routes.to_vec();
+        }
+        let chosen: Vec<String> = selected.iter().map(|p| self.relative(p)).collect();
+        routes
+            .iter()
+            .filter(|r| {
+                chosen.iter().any(|c| {
+                    &r.file == c
+                        || (c.len() < r.file.len() && r.file.starts_with(c) && r.file[c.len()..].starts_with('/'))
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A host path as the scan spells it: relative to the root, with `/`.
+    fn relative(&self, path: &str) -> String {
+        normalized(path).strip_prefix(&self.root).unwrap_or(path).trim_start_matches('/').to_string()
+    }
+
+    /// Parses the project and answers what HTTP it serves.
+    pub fn report(&self) -> Report {
+        let index = Index::scan_all(self);
+        let mut cfg = Config::load(self);
+        let routes = scan(&index, &mut cfg);
+        let files = index.models().count();
+        let mut issues = index.issues;
+        issues.extend(cfg.issues);
+        Report { routes, issues, files }
+    }
+
+    /// The scan as the IDE lists it: one row per route, at the handler that declares it. The host
+    /// throws away a whole batch over one row it cannot read, so a route past its limits stays out
+    /// of the panel instead of taking the project's other routes with it.
+    pub fn endpoints(&self, routes: &[Route]) -> Vec<Endpoint> {
+        routes
+            .iter()
+            .filter(|r| listable(r))
+            .map(|r| Endpoint {
+                method: r.method.clone().filter(|m| is_verb(m)),
+                path: r.path.clone(),
+                framework: r.framework.to_string(),
+                handler: Some(format!("{}#{}", r.class, r.function)),
+                location: Location {
+                    path: self.absolute(&r.file),
+                    range: Range::new(Position::new(r.line, 0), Position::new(r.line, 0)),
+                },
+            })
+            .collect()
+    }
+
+    /// The host's own spelling of a project-relative path, so a location opens where the IDE expects.
+    fn absolute(&self, relative: &str) -> String {
+        self.files
+            .iter()
+            .find(|(r, _)| r == relative)
+            .map(|(_, path)| path.clone())
+            .unwrap_or_else(|| relative.to_string())
+    }
+}
+
+impl Sources for Host {
+    fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|(relative, _)| relative.clone()).collect()
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        let absolute = self.absolute(path);
+        self.project.read_file(&absolute).ok()
+    }
+}
+
+/// A path with `/` separators and no trailing one, so a prefix test works whichever way the host
+/// spells the root.
+fn normalized(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_string()
+}
+
+/// Whether the host takes a route at all: a path written as an endpoint, and a verb it recognises.
+fn listable(route: &Route) -> bool {
+    let path = &route.path;
+    path.starts_with('/')
+        && path.len() <= MAX_PATH
+        && !path.chars().any(|c| c.is_whitespace() || c.is_control())
+        && route.method.as_ref().is_none_or(|m| is_verb(m))
+        && !route.framework.is_empty()
+        && route.framework.len() <= 256
+}
+
+/// Whether the host accepts a verb: up to 32 characters of `A-Z` and `-`.
+fn is_verb(method: &str) -> bool {
+    !method.is_empty() && method.len() <= 32 && method.chars().all(|c| c.is_ascii_uppercase() || c == '-')
+}

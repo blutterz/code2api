@@ -1,0 +1,106 @@
+id = "local.code2api"
+name = "code2api"
+version = "0.1.0"
+description = "不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。常量路径、模块前缀和 @ignore 规则都按源码里的写法算。"
+authors = ["blutter"]
+license = "Apache-2.0"
+homepage = "https://github.com/blutter/code2api"
+change-notes = "首个版本：Java/Kotlin 控制器路由扫描，接口进 IDE 的 Endpoints 面板；控制器或包右键上传到 Apifox。"
+icon = "icon.svg"
+categories = ["tools", "frameworks"]
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*", "on-file:**/*.java", "on-file:**/*.kt"]
+
+[capabilities]
+required = ["project.read"]
+# The upload alone needs these; refusing them leaves the scan and the Endpoints panel working.
+optional = ["secrets", "storage", "net:api.apifox.com", "net:setting:baseUrl"]
+
+[capabilities.reasons]
+secrets = "保存 Apifox 的访问令牌。插件读不到它：请求发出前由 IDE 填入。"
+storage = "记住 Apifox 项目 ID 和导入方式，免得每次上传都问。"
+"net:api.apifox.com" = "上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
+"net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
+
+[[contributes.secrets]]
+name = "apifox_token"
+label = "Apifox 访问令牌"
+description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。"
+
+# The page the upload reads its answers from, and where the token field shows up.
+[contributes.settings]
+title = "Code2Api"
+
+[[contributes.settings.pages]]
+id = "upload"
+title = "上传到 Apifox"
+schema = "settings.upload.json"
+
+[[contributes.settings.pages.actions]]
+title = "测试令牌"
+command = "check"
+
+[[contributes.settings.pages.actions]]
+title = "清除记住的答案"
+command = "forget"
+
+[[contributes.commands]]
+id = "scan"
+title = "code2api: 扫描接口"
+category = "code2api"
+
+[[contributes.commands]]
+id = "upload"
+title = "code2api: 上传到 Apifox"
+category = "code2api"
+
+# Not in a menu: these two are the settings page's buttons, and change nothing about the selected file.
+[[contributes.commands]]
+id = "check"
+title = "code2api: 测试 Apifox 令牌"
+category = "code2api"
+
+[[contributes.commands]]
+id = "forget"
+title = "code2api: 清除记住的 Apifox 答案"
+category = "code2api"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "scan"
+submenu = "code2api"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "scan"
+submenu = "code2api"
+
+# An upload needs something to read: a controller, or the package it sits in.
+[[contributes.menus]]
+menu = "editor.context"
+command = "upload"
+submenu = "code2api"
+when = "resourceExtname == .java || resourceExtname == .kt"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "upload"
+submenu = "code2api"
+when = "resourceIsDir || resourceExtname == .java || resourceExtname == .kt"
+
+# The files a rescan should notice: handlers, and the config and rules files their paths read from.
+[[contributes.endpoints]]
+files = [
+  "**/*.java",
+  "**/*.kt",
+  "**/*.kts",
+  "**/application*.yml",
+  "**/application*.yaml",
+  "**/application*.properties",
+  "**/bootstrap*.yml",
+  "**/bootstrap*.yaml",
+  "**/bootstrap*.properties",
+  "**/.apifox-helper.properties",
+  "**/.code2api.properties",
+]

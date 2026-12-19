@@ -1,0 +1,154 @@
+//! The host end of the scan: what the Endpoints panel gets, and what the `scan` command says,
+//! driven through the mock host the same way the IDE drives the real one.
+
+use code2api::Code2Api;
+use openidea_plugin::HttpResponse;
+use openidea_plugin::Plugin;
+use openidea_plugin::endpoints::EndpointsProvider;
+use openidea_plugin::mock::MockHost;
+use serde_json::{Value, json};
+
+const CONTROLLER: &str = "package com.shop;\n\
+     import org.springframework.web.bind.annotation.*;\n\
+     @RestController\n\
+     @RequestMapping(\"/basic/operator\")\n\
+     public class OperatorController {\n\
+         @PostMapping(\"pageList\")\n\
+         public String pageList() { return null; }\n\
+         /**\n\
+          * 物理删除\n\
+          * @ignore 内部接口\n\
+          */\n\
+         @DeleteMapping(\"delete\")\n\
+         public String delete() { return null; }\n\
+     }\n";
+
+/// A row as the panel gets it: verb, path, handler, and the declaration it points at.
+type Row = (Option<String>, String, String, (String, u32));
+
+fn panel(files: &[(&str, &str)]) -> Vec<Row> {
+    let mock = MockHost::install();
+    for (path, text) in files {
+        mock.add_file(path, text);
+    }
+    let mut plugin = Code2Api;
+    plugin
+        .endpoints(&mock.invocation())
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.method, e.path, e.handler.unwrap_or_default(), (e.location.path, e.location.range.start.line)))
+        .collect()
+}
+
+#[test]
+fn a_controller_answers_on_the_panel_and_the_command_says_so() {
+    let rows = panel(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    assert_eq!(
+        rows,
+        vec![(
+            Some("POST".to_string()),
+            "/basic/operator/pageList".to_string(),
+            "com.shop.OperatorController#pageList".to_string(),
+            ("/project/core/src/main/java/com/shop/OperatorController.java".to_string(), 6),
+        )],
+        "the handler line travels with the route, in the host's own spelling of the path"
+    );
+
+    let mock = MockHost::install();
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    let mut plugin = Code2Api;
+    // The host hands a command's return value to nobody, so the summary has to travel as a balloon.
+    assert_eq!(plugin.run_command("scan", &mock.invocation(), None).unwrap(), None);
+    let said = mock.notifications();
+    assert_eq!(said.len(), 1, "one balloon per run");
+    assert_eq!(said[0].title, "code2api");
+    assert!(said[0].body.starts_with("1 个接口，来自 1 个控制器"), "said: {:?}", said[0].body);
+    assert!(plugin.run_command("nope", &mock.invocation(), None).is_err());
+}
+
+#[test]
+fn the_rules_and_the_module_config_reach_the_panel() {
+    let rows = panel(&[
+        ("core/src/main/java/com/shop/OperatorController.java", CONTROLLER),
+        ("core/src/main/resources/application.yml", "server:\n  servlet:\n    context-path: /api\n"),
+        ("core/src/main/resources/.code2api.properties", "class.prefix.path=${server.servlet.context-path}\n"),
+        ("core/.apifox-helper.properties", "ignore.path = /basic/operator/pageList\n"),
+    ]);
+    assert_eq!(rows, Vec::new(), "a rule naming the path drops it, however the prefix got there");
+}
+
+#[test]
+fn a_route_the_host_would_reject_is_left_out_rather_than_looking_wrong() {
+    // One space in one path makes the whole batch invalid to the host, so the row must not ship.
+    let rows = panel(&[(
+        "m/src/main/java/com/x/SpotController.java",
+        "package com.x;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         @RestController\n\
+         public class SpotController {\n\
+             @GetMapping(\"/fine\") public String fine() { return null; }\n\
+             @GetMapping(\"/has space\") public String space() { return null; }\n\
+         }\n",
+    )]);
+    assert_eq!(
+        rows.iter().map(|(_, path, _, _)| path.clone()).collect::<Vec<_>>(),
+        vec!["/fine".to_string()],
+        "the readable route still reaches the panel"
+    );
+}
+
+#[test]
+fn a_project_without_containers_lists_nothing() {
+    let rows = panel(&[("core/src/main/java/com/shop/Order.java", "package com.shop;\npublic class Order {}\n")]);
+    assert_eq!(rows, Vec::new());
+}
+
+const SUPPLIER: &str = "package com.shop;\n\
+     import org.springframework.web.bind.annotation.*;\n\
+     @RestController\n\
+     @RequestMapping(\"/basic/supplier\")\n\
+     public class SupplierController {\n\
+         @PostMapping(\"add\") public String add() { return null; }\n\
+     }\n";
+
+/// The success counters of an import answer, in the shape Apifox sends them.
+const IMPORTED: &str =
+    r#"{"data":{"counters":{"endpointCreated":1,"endpointUpdated":0,"endpointIgnored":0,"endpointFailed":0}}}"#;
+
+#[test]
+fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
+    let mock = MockHost::install().with_capabilities(&["project.read", "storage", "secrets", "net:api.apifox.com"]);
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    mock.add_file("core/src/main/java/com/shop/SupplierController.java", SUPPLIER);
+    mock.set_secret("apifox_token", "tok-1");
+    mock.select_paths(&["/project/core/src/main/java/com/shop/SupplierController.java"]);
+    mock.answer_next_prompt(Some(&["1024"]));
+    mock.answer_next_prompt(Some(&["KEEP_EXISTING"]));
+    mock.answer_next_prompt(Some(&["go"]));
+    let body = IMPORTED.to_string();
+    mock.on_fetch(move |_| Ok(HttpResponse { status: 200, headers: vec![], body: body.clone().into_bytes() }));
+
+    let mut plugin = Code2Api;
+    plugin.run_command("upload", &mock.invocation(), None).unwrap();
+    let uploaded = |n: usize| {
+        let sent = &mock.requests()[n];
+        let envelope: Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+        let doc: Value = serde_json::from_str(envelope["input"].as_str().unwrap()).unwrap();
+        assert_eq!(doc["info"]["title"], json!("project"), "named after the project folder");
+        assert_eq!(
+            envelope["options"]["endpointOverwriteBehavior"],
+            json!("KEEP_EXISTING"),
+            "the remembered answer is the one sent"
+        );
+        doc["paths"].as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(uploaded(0), ["/basic/supplier/add"], "only the selected controller's route travels");
+    assert_eq!(mock.notifications()[0].body, "新增 1 个、更新 0 个、跳过 0 个接口");
+
+    // A package covers every controller under it; the remembered answers mean only the go-ahead is asked.
+    mock.select_paths(&["/project/core/src/main/java/com/shop"]);
+    mock.answer_next_prompt(Some(&["go"]));
+    let mut plugin = Code2Api;
+    plugin.run_command("upload", &mock.invocation(), None).unwrap();
+    assert_eq!(uploaded(1), ["/basic/operator/pageList", "/basic/supplier/add"]);
+}

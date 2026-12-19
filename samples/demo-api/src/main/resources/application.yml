@@ -1,0 +1,5 @@
+server:
+  servlet:
+    context-path: /demo
+api:
+  prefix: shop/v1
