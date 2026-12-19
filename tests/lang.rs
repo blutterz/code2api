@@ -211,6 +211,38 @@ class Page<T>(val records: List<T>) {
 }
 
 #[test]
+fn several_types_in_one_kotlin_file_stay_separate() {
+    let src = r#"
+package com.x
+
+data class A(val a: String)
+
+/**
+ * b
+ */
+@NoArg
+data class B(
+    var b: Int = 0,
+    var c: String? = null
+)
+
+class C {
+    fun d() {}
+}
+"#;
+    let model = parse("m/src/main/kotlin/com/x/Views.kt", src, true);
+    assert_eq!(
+        model.classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["A", "B", "C"],
+        "a class that ends at its primary constructor ends there, not at the next brace in the file"
+    );
+    assert_eq!(prop(&model.classes[1], "b").ty.as_ref().unwrap().display(), "Int");
+    assert_eq!(prop(&model.classes[1], "b").initializer.as_deref(), Some("0"));
+    assert_eq!(model.classes[1].doc.as_ref().unwrap().summary, "b");
+    assert!(model.classes[2].fns().any(|f| f.name == "d"), "the next class is still parsed whole");
+}
+
+#[test]
 fn broken_source_is_data_not_a_crash() {
     let src = "public class Broken { public void a( { \n /** unterminated";
     let m = parse("Broken.java", src, false);

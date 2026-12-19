@@ -172,12 +172,11 @@ pub fn class(
     } else {
         None
     };
-    let open = first_at_depth0(ts, i, limit, &["{"]);
-    let header_end = open.unwrap_or(limit);
+    let (open, header_end) = body_or_end(ts, i, limit, ctx.kotlin);
     collect_supertypes(ctx, i, header_end, &mut class);
     components(ctx, &mut class, ctor, kind);
     let Some(open) = open else {
-        if !ctx.kotlin && kind != ClassKind::Annotation {
+        if !ctx.kotlin && !matches!(kind, ClassKind::Annotation | ClassKind::Record) {
             issues.push(Issue::new(
                 class.line,
                 0,
@@ -206,6 +205,33 @@ pub fn class(
         super::java::fold_beans(&mut class);
     }
     (class, close + 1)
+}
+
+/// Where a declaration's body `{` opens, and where it ends when it has none. A Kotlin class that
+/// stops at its primary constructor and a Java record that stops at `;` have no body, and the next
+/// declaration in the file is where such a header ends: searching past either reads the type after it
+/// as this one's body.
+fn body_or_end(ts: &[Tok<'_>], from: usize, to: usize, kotlin: bool) -> (Option<usize>, usize) {
+    let mut depth = 0usize;
+    let mut i = from;
+    while i < to {
+        let t = text(ts, i);
+        if depth == 0 {
+            if t == "{" {
+                return (Some(i), i);
+            }
+            if t == ";" || (kotlin && super::common::looks_like_decl_start(ts, i, true)) {
+                return (None, i);
+            }
+        }
+        if matches!(t, "(" | "[" | "{") {
+            depth += 1;
+        } else if matches!(t, ")" | "]" | "}") {
+            depth = depth.saturating_sub(1);
+        }
+        i += 1;
+    }
+    (None, to)
 }
 
 /// `extends`/`implements` clauses in Java, the `:` delegation list in Kotlin.
@@ -253,6 +279,7 @@ fn components(ctx: &Ctx<'_>, class: &mut ClassDecl, ctor: Option<(usize, usize)>
         let mut p = PropDecl::new(&name, ts[at].line);
         p.ty = arg.ty.clone();
         p.anns = arg.anns.clone();
+        p.initializer = arg.default.clone();
         p.readonly = kind == ClassKind::Record || !mutable;
         p.setter = kind != ClassKind::Record && mutable;
         p.getter = true;
