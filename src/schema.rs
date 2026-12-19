@@ -171,6 +171,18 @@ impl<'a, 'b> Registry<'a, 'b> {
                 return self.goal(&written, ctx, depth + 1);
             }
         }
+        if let Some(decl) = self.classes.at(&fqn) {
+            let told = Declared::on(decl.class);
+            if told.drop {
+                return Err(format!("{fqn}：源码把它标为隐藏，不展开"));
+            }
+            if let Some(word) = told.arrives
+                && let Some(written) = declared_type(&word, told.format.as_deref(), ctx.file.kotlin)
+            {
+                // `@Schema(type = "string")` on the class itself: a Long id the author sends as text.
+                return self.goal(&written, ctx, depth + 1);
+            }
+        }
         if let Some(decl) = self.classes.at(&fqn)
             && let Some(one) = written_value(decl.class)
         {
@@ -228,7 +240,12 @@ impl<'a, 'b> Registry<'a, 'b> {
             self.note(&format!("{}：{}，不是数据", goal.fqn, kind_word(decl.class.kind)));
             return None;
         }
-        let alias = self.cfg.book.ask(Attr::ClassAlias, &Site::new(&decl.file.path, &goal.fqn, "", &[]));
+        let told = Declared::on(decl.class);
+        let alias = self
+            .cfg
+            .book
+            .ask(Attr::ClassAlias, &Site::new(&decl.file.path, &goal.fqn, "", &[]))
+            .or_else(|| told.name.clone());
         let named = alias.clone().filter(|name| component_safe(name));
         let name = self.claim(goal, named.clone());
         if self.parts.contains_key(&name) {
@@ -236,10 +253,11 @@ impl<'a, 'b> Registry<'a, 'b> {
         }
         self.parts.insert(name.clone(), json!({}));
         let hidden = ignored_names(decl.class);
+        let text = told.description.or_else(|| described(&decl.class.describe()).map(str::to_string));
         let mut body = if decl.class.kind == ClassKind::Enum {
-            self.enum_body(decl, &hidden)
+            self.enum_body(decl, &hidden, text.as_deref())
         } else {
-            self.fields(decl, goal, depth)
+            self.fields(decl, goal, depth, text.as_deref())
         };
         // A name the key cannot hold — Chinese, say — is still worth telling the reader.
         if named.is_none()
@@ -247,12 +265,15 @@ impl<'a, 'b> Registry<'a, 'b> {
         {
             body["title"] = json!(alias);
         }
+        if let Some(one) = told.title {
+            body["title"] = json!(one);
+        }
         self.parts.insert(name.clone(), body);
         Some(name)
     }
 
     /// An enum as the names it allows; 3.0 has nowhere to put a constant's own comment.
-    fn enum_body(&mut self, decl: Decl<'b>, hidden: &[String]) -> Value {
+    fn enum_body(&mut self, decl: Decl<'b>, hidden: &[String], text: Option<&str>) -> Value {
         let names: Vec<String> = decl
             .class
             .consts
@@ -267,7 +288,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             .map(|c| c.name.clone())
             .collect();
         let mut out = json!({ "type": "string", "enum": names });
-        if let Some(text) = described(&decl.class.describe()) {
+        if let Some(text) = text {
             out["description"] = json!(text);
         }
         out
@@ -297,7 +318,7 @@ impl<'a, 'b> Registry<'a, 'b> {
 
     /// A class and everything it inherits as one object, the deepest type's fields first — the order
     /// a reader meets them in the JSON.
-    fn fields(&mut self, decl: Decl<'b>, goal: &Goal, depth: usize) -> Value {
+    fn fields(&mut self, decl: Decl<'b>, goal: &Goal, depth: usize, text: Option<&str>) -> Value {
         let mut props = Map::new();
         let mut required: Vec<String> = Vec::new();
         let chain = self.classes.supers(&decl);
@@ -327,7 +348,7 @@ impl<'a, 'b> Registry<'a, 'b> {
         if !required.is_empty() {
             out["required"] = json!(required);
         }
-        if let Some(text) = described(&decl.class.describe()) {
+        if let Some(text) = text {
             out["description"] = json!(text);
         }
         out
@@ -345,11 +366,17 @@ impl<'a, 'b> Registry<'a, 'b> {
     ) -> Option<(String, Value, bool)> {
         let said = Jackson::of(p);
         let holds = Checked::of(p);
+        let told = Declared::of(p);
         let site = Site::new(&decl.file.path, decl.fqn, &p.name, &p.anns);
-        let name =
-            self.cfg.book.ask(Attr::FieldName, &site).or_else(|| said.name.clone()).unwrap_or_else(|| p.name.clone());
+        let name = self
+            .cfg
+            .book
+            .ask(Attr::FieldName, &site)
+            .or_else(|| told.name.clone())
+            .or_else(|| said.name.clone())
+            .unwrap_or_else(|| p.name.clone());
         let site = Site::new(&decl.file.path, decl.fqn, &name, &p.anns);
-        let code = p.is_ignored() || said.drop || hidden.iter().any(|held| held == &name);
+        let code = p.is_ignored() || said.drop || told.drop || hidden.iter().any(|held| held == &name);
         if self.cfg.book.is_ignored(What::Field, &site, code) {
             return None;
         }
@@ -359,12 +386,21 @@ impl<'a, 'b> Registry<'a, 'b> {
         if ctx.file.kotlin && !p.constructor && said.name.is_none() && p.mods.iter().any(|m| m == "private") {
             return None;
         }
-        // What the field holds: the rule first, then `@JsonFormat(shape = STRING)`, then the source.
+        // What the field holds: the rule first, then the shape the API annotation names, then
+        // `@JsonFormat(shape = STRING)`, then the source.
+        let declared =
+            told.arrives.as_deref().and_then(|text| declared_type(text, told.format.as_deref(), ctx.file.kotlin)).map(
+                |mut one| {
+                    one.nullable |= p.ty.as_ref().is_some_and(|t| t.nullable);
+                    one
+                },
+            );
         let ty = self
             .cfg
             .book
             .ask(Attr::FieldType, &site)
             .and_then(|text| parse_type_str(&text, ctx.file.kotlin))
+            .or(declared)
             .or_else(|| said.as_string.then(|| as_text(p)))
             .or_else(|| p.ty.clone());
         let Some(ty) = ty else {
@@ -372,22 +408,47 @@ impl<'a, 'b> Registry<'a, 'b> {
             self.note(&format!("{}#{}：类型是推断出来的，未展开", decl.fqn, p.name));
             return None;
         };
+        let schema = self.shape_of(&ty, ctx, depth);
         let mut extra: Vec<(&str, Value)> = Vec::new();
-        let text = said.description.or_else(|| described(&p.describe()).map(str::to_string));
+        let text = told.description.or(said.description).or_else(|| described(&p.describe()).map(str::to_string));
         if let Some(text) = text {
             extra.push(("description", json!(text)));
         }
+        if let Some(one) = told.title {
+            extra.push(("title", json!(one)));
+        }
         // A field nothing can write in is read-only; one `@get:JsonIgnore` hides is write-only.
-        let readonly = self.cfg.book.flag(Attr::FieldReadonly, &site).unwrap_or(said.read_only);
-        if !said.write_only && (readonly || (p.getter || p.readonly) && !p.setter && !p.constructor) {
+        let read_only = self.cfg.book.flag(Attr::FieldReadonly, &site).or(told.read_only).unwrap_or(said.read_only);
+        let write_only = told.write_only.unwrap_or(said.write_only);
+        // An `accessMode` already answered both sides, so the accessors are not read into it.
+        let unwritten = told.read_only.is_none() && told.write_only.is_none();
+        if !write_only && (read_only || unwritten && (p.getter || p.readonly) && !p.setter && !p.constructor) {
             extra.push(("readOnly", json!(true)));
         }
-        if said.write_only {
+        if write_only {
             extra.push(("writeOnly", json!(true)));
         }
-        let schema = self.shape_of(&ty, ctx, depth);
-        if let Some(one) = said.format.filter(|_| schema.get("type").and_then(Value::as_str) == Some("string")) {
+        if told.nullable == Some(true) {
+            extra.push(("nullable", json!(true)));
+        }
+        if let Some(one) = told.format {
             extra.push(("format", json!(one)));
+        } else if let Some(one) = said.format.filter(|_| schema.get("type").and_then(Value::as_str) == Some("string")) {
+            extra.push(("format", json!(one)));
+        }
+        if let Some(one) = told.example {
+            extra.push(("example", typed(&one, &schema)));
+        }
+        if let Some(one) = told.default {
+            extra.push(("default", typed(&one, &schema)));
+        }
+        if let Some(list) = told.one_of {
+            extra.push(("enum", json!(list.iter().map(|one| typed(one, &schema)).collect::<Vec<_>>())));
+        }
+        for (key, value) in told.held {
+            if fits(key, &schema) {
+                extra.push((key, value));
+            }
         }
         // What validation adds is where the source left a gap: a constraint the serializer already
         // answered in its own words keeps those.
@@ -400,6 +461,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             .cfg
             .book
             .flag(Attr::FieldRequired, &site)
+            .or(told.required)
             .unwrap_or(said.required || holds.required || is_required(&ty, p, ctx.file.kotlin));
         Some((name, around(schema, extra), must))
     }
@@ -595,6 +657,203 @@ impl Jackson {
             }
             _ => {}
         }
+    }
+}
+
+/// What the API annotations say a member is: `@Schema` and `@ApiModel*` in the 2.x spelling. These are
+/// the author's words about the wire format, so they outrank what a serializer's inference suggests;
+/// the project's rules files still outrank them, and the schema keys they name are written as given.
+#[derive(Default)]
+struct Declared {
+    name: Option<String>,
+    description: Option<String>,
+    title: Option<String>,
+    /// `hidden = true`, or `@ApiIgnore`: the member is not part of the API.
+    drop: bool,
+    required: Option<bool>,
+    nullable: Option<bool>,
+    read_only: Option<bool>,
+    write_only: Option<bool>,
+    /// `type`/`dataType`: the shape named in the annotation, in whatever spelling the source used.
+    arrives: Option<String>,
+    format: Option<String>,
+    /// `allowableValues`, as written: the schema's type decides how to read each one.
+    one_of: Option<Vec<String>>,
+    example: Option<String>,
+    /// `defaultValue`: what the server uses when the request leaves the field out.
+    default: Option<String>,
+    held: Vec<(&'static str, Value)>,
+}
+
+impl Declared {
+    fn of(p: &PropDecl) -> Self {
+        let mut out = Self::default();
+        for a in p.anns.iter().chain(&p.getter_anns).chain(&p.setter_anns) {
+            out.read(a);
+        }
+        out
+    }
+
+    fn on(class: &ClassDecl) -> Self {
+        let mut out = Self::default();
+        for a in &class.anns {
+            out.read(a);
+        }
+        out
+    }
+
+    fn read(&mut self, a: &Annotation) {
+        match a.simple() {
+            "Schema" => self.openapi(a),
+            "ApiModelProperty" => self.legacy(a),
+            "ApiModel" => {
+                self.description = a.str_arg("description").or_else(|| a.str_arg("value")).or(self.description.take());
+                self.name = a.str_arg("value").or_else(|| self.name.take());
+                self.drop |= a.bool_arg("hidden") == Some(true);
+            }
+            "ApiIgnore" => self.drop = true,
+            _ => {}
+        }
+    }
+
+    /// Swagger 2.0 spelled these answers out as `value`, `dataType` and a comma list of allowed ones.
+    fn legacy(&mut self, a: &Annotation) {
+        self.description = a.str_arg("value").or_else(|| a.str_arg("notes")).or(self.description.take());
+        self.name = a.str_arg("name").or_else(|| self.name.take());
+        self.drop |= a.bool_arg("hidden") == Some(true);
+        self.required = a.bool_arg("required").or(self.required);
+        self.read_only = a.bool_arg("readOnly").or(self.read_only);
+        self.arrives = a.str_arg("dataType").or_else(|| self.arrives.take());
+        self.format = a.str_arg("format").or_else(|| self.format.take());
+        self.example = a.str_arg("example").or_else(|| self.example.take());
+        self.one_of = a
+            .str_arg("allowableValues")
+            .map(|text| text.split(',').map(str::trim).map(str::to_string).collect())
+            .or_else(|| self.one_of.take());
+    }
+
+    /// `@Schema` carries the OpenAPI keys themselves, plus the two answers that have no schema word.
+    fn openapi(&mut self, a: &Annotation) {
+        self.name = a.str_arg("name").or_else(|| self.name.take());
+        self.description = a.str_arg("description").or_else(|| self.description.take());
+        self.title = a.str_arg("title").or_else(|| self.title.take());
+        self.drop |= a.bool_arg("hidden") == Some(true);
+        self.nullable = a.bool_arg("nullable").or(self.nullable);
+        self.required = a.bool_arg("required").or(self.required);
+        self.read_only = a.bool_arg("readOnly").or(self.read_only);
+        self.write_only = a.bool_arg("writeOnly").or(self.write_only);
+        self.arrives = a
+            .str_arg("type")
+            .or_else(|| a.arg("implementation").and_then(class_literal))
+            .or_else(|| self.arrives.take());
+        self.format = a.str_arg("format").or_else(|| self.format.take());
+        self.example = a.str_arg("example").or_else(|| self.example.take());
+        self.default = a.str_arg("defaultValue").or_else(|| self.default.take());
+        let listed = a.list_arg("allowableValues");
+        if !listed.is_empty() {
+            self.one_of = Some(listed);
+        }
+        match constant(a, "requiredMode").as_deref() {
+            Some("REQUIRED") => self.required = Some(true),
+            Some("NOT_REQUIRED") => self.required = Some(false),
+            _ => {}
+        }
+        match constant(a, "accessMode").as_deref() {
+            Some("READ_ONLY") => {
+                self.read_only = Some(true);
+                self.write_only = Some(false);
+            }
+            Some("WRITE_ONLY") => {
+                self.read_only = Some(false);
+                self.write_only = Some(true);
+            }
+            Some("READ_WRITE") => {
+                self.read_only = Some(false);
+                self.write_only = Some(false);
+            }
+            _ => {}
+        }
+        for key in ["minLength", "maxLength", "minItems", "maxItems", "multipleOf"] {
+            if let Some(one) = number(a, key) {
+                self.held.push((key, number_of(one)));
+            }
+        }
+        if let Some(one) = a.str_arg("pattern") {
+            self.held.push(("pattern", json!(one)));
+        }
+        // 3.0 keeps a bound exclusive by saying so beside it, the way validation does.
+        if let Some(one) = number(a, "minimum") {
+            self.held.push(("minimum", number_of(one)));
+            if a.bool_arg("exclusiveMinimum") == Some(true) {
+                self.held.push(("exclusiveMinimum", json!(true)));
+            }
+        }
+        if let Some(one) = number(a, "maximum") {
+            self.held.push(("maximum", number_of(one)));
+            if a.bool_arg("exclusiveMaximum") == Some(true) {
+                self.held.push(("exclusiveMaximum", json!(true)));
+            }
+        }
+    }
+}
+
+/// `implementation = Status.class`: the class the author points at, named as written.
+fn class_literal(value: &AnnValue) -> Option<String> {
+    match value {
+        AnnValue::Name(one) | AnnValue::Expr(one) => Some(one.trim_end_matches(".class").to_string()),
+        _ => None,
+    }
+}
+
+/// The type an annotation names for a field: a JSON word (`type = "integer"`), or the class the
+/// source wrote (`dataType = "Date"`). An array or object says nothing the source did not.
+fn declared_type(text: &str, format: Option<&str>, kotlin: bool) -> Option<Ty> {
+    let word = text.trim();
+    let java = match word.to_ascii_lowercase().as_str() {
+        "string" | "str" => "java.lang.String",
+        "integer" | "int" => match format {
+            Some("int64") => "java.lang.Long",
+            _ => "java.lang.Integer",
+        },
+        "long" | "int64" => "java.lang.Long",
+        "number" | "double" => "java.lang.Double",
+        "float" => "java.lang.Float",
+        "boolean" | "bool" => "java.lang.Boolean",
+        "date" | "date-time" | "bigdecimal" | "biginteger" => return parse_type_str(word, kotlin),
+        _ => return parse_type_str(word, kotlin),
+    };
+    Some(Ty::name(java))
+}
+
+/// A value an annotation wrote as text, in the shape the schema says: `defaultValue = "10"` on an
+/// integer is the number 10, and `"true"` on a boolean is the flag.
+fn typed(text: &str, schema: &Value) -> Value {
+    let one = text.trim();
+    match schema.get("type").and_then(Value::as_str) {
+        Some("integer") | Some("number") => match one.parse::<f64>() {
+            Ok(v) => number_of(v),
+            Err(_) => json!(text),
+        },
+        Some("boolean") => match one {
+            "true" => json!(true),
+            "false" => json!(false),
+            _ => json!(text),
+        },
+        _ => json!(text),
+    }
+}
+
+/// Whether a bound says something about the shape the value finally has: a length belongs to text, a
+/// range to a number. A rule that moved the field elsewhere leaves the bounds behind.
+fn fits(key: &str, schema: &Value) -> bool {
+    let shape = schema.get("type").and_then(Value::as_str).unwrap_or("");
+    match key {
+        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf" => {
+            shape == "integer" || shape == "number"
+        }
+        "minLength" | "maxLength" | "pattern" => shape == "string",
+        "minItems" | "maxItems" => shape == "array",
+        _ => true,
     }
 }
 

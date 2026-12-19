@@ -656,3 +656,157 @@ fn a_rule_can_say_what_a_type_arrives_as() {
     assert_eq!(state, json!({ "type": "integer", "format": "int32" }), "`class.type` answers before the enum is read");
     assert!(parts.get("Status").is_none());
 }
+
+/// What the API annotations themselves say, in the 3.x and the 2.0 spelling.
+const SPEC: &str = "m/src/main/java/com/x/Spec.java";
+
+fn swagger(rules: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+    let mut files = vec![
+        (
+            SPEC,
+            "package com.x;\n\
+             import io.swagger.v3.oas.annotations.media.Schema;\n\
+             /**\n\
+              * 注释里的说明\n\
+              */\n\
+             @Schema(name = \"Spec\", description = \"注解里的说明\", title = \"载荷\")\n\
+             public class Spec {\n\
+                 @Schema(description = \"编号\", example = \"7\", type = \"integer\", format = \"int64\")\n\
+                 private Long id;\n\
+                 @Schema(hidden = true)\n\
+                 private String internal;\n\
+                 /** 注释名字 */\n\
+                 @Schema(name = \"user_name\", requiredMode = Schema.RequiredMode.REQUIRED, accessMode = Schema.AccessMode.READ_ONLY)\n\
+                 private String login;\n\
+                 @Schema(allowableValues = {\"A\", \"B\"}, minLength = 1, maxLength = 8)\n\
+                 private String kind;\n\
+                 @Schema(defaultValue = \"10\", minimum = \"1\", exclusiveMinimum = true, maximum = \"20\")\n\
+                 private Integer size;\n\
+                 @Schema(implementation = String.class, nullable = true)\n\
+                 private Long stamp;\n\
+                 private String held;\n\
+             }\n",
+        ),
+        (
+            "m/src/main/java/com/x/Old.java",
+            "package com.x;\n\
+             import io.swagger.annotations.*;\n\
+             @ApiModel(value = \"旧版载荷\", description = \"2.0 写的说明\")\n\
+             public class Old {\n\
+                 @ApiModelProperty(value = \"编号\", required = true, dataType = \"string\", example = \"7\", allowableValues = \"1, 2, 3\")\n\
+                 private Integer code;\n\
+                 @ApiModelProperty(hidden = true)\n\
+                 private String tmp;\n\
+             }\n",
+        ),
+        (
+            "m/src/main/kotlin/com/x/Sp.kt",
+            "package com.x\n\
+             import io.swagger.v3.oas.annotations.media.Schema\n\
+             class Sp {\n\
+                 @Schema(accessMode = Schema.AccessMode.READ_WRITE)\n\
+                 val mode: String = \"a\"\n\
+                 @io.swagger.v3.oas.annotations.media.Schema(name = \"备注\")\n\
+                 val note: String? = null\n\
+             }\n",
+        ),
+    ];
+    if let Some(text) = rules {
+        files.push(("m/.code2api.properties", text));
+    }
+    files
+}
+
+#[test]
+fn an_api_annotation_says_what_the_field_is() {
+    let (_, parts) = read_in(&swagger(None), "Spec", "com.x.Spec");
+    let spec = &parts["Spec"];
+    assert_eq!(spec["description"], "注解里的说明", "`@Schema(description)` is the author's own words");
+    assert_eq!(spec["title"], "载荷");
+    let props = spec["properties"].as_object().unwrap();
+    assert!(!props.contains_key("internal"), "`@Schema(hidden = true)` is out of the model");
+    assert_eq!(
+        props["id"],
+        json!({ "type": "integer", "format": "int64", "description": "编号", "example": 7 }),
+        "an example written as text on an integer is the number"
+    );
+    assert_eq!(props["user_name"]["readOnly"], json!(true));
+    assert_eq!(
+        props.keys().collect::<Vec<_>>(),
+        ["id", "user_name", "kind", "size", "stamp", "held"],
+        "the renamed field keeps its place in the order the source wrote"
+    );
+    assert_eq!(spec["required"], json!(["user_name"]), "`requiredMode = REQUIRED`");
+    assert_eq!(
+        props["kind"],
+        json!({ "type": "string", "enum": ["A", "B"], "minLength": 1, "maxLength": 8 }),
+        "the values the source lists and the length it allows"
+    );
+    assert_eq!(
+        props["size"],
+        json!({ "type": "integer", "format": "int32", "default": 10, "minimum": 1, "exclusiveMinimum": true, "maximum": 20 }),
+    );
+    assert_eq!(props["stamp"], json!({ "type": "string", "nullable": true }), "`implementation = String.class`");
+}
+
+#[test]
+fn a_2_0_annotation_still_describes_the_field() {
+    let (_, parts) = read_in(&swagger(None), "Old", "com.x.Old");
+    let old = &parts["Old"];
+    assert_eq!(old["title"], "旧版载荷", "`@ApiModel(value)` names it, which the key cannot hold");
+    assert_eq!(old["description"], "2.0 写的说明");
+    assert_eq!(
+        old["properties"]["code"],
+        json!({ "type": "string", "description": "编号", "example": "7", "enum": ["1", "2", "3"] }),
+        "`dataType` moves it to text, so the allowed values stay text too"
+    );
+    assert_eq!(old["required"], json!(["code"]));
+    assert!(old["properties"].get("tmp").is_none());
+}
+
+#[test]
+fn an_access_mode_written_on_the_class_answers_both_sides() {
+    let (_, parts) = read_in(&swagger(None), "Sp", "com.x.Sp");
+    let sp = &parts["Sp"];
+    assert_eq!(
+        sp["properties"]["mode"],
+        json!({ "type": "string" }),
+        "READ_WRITE says the field is written as well as read, so the `val` does not make it read-only"
+    );
+    assert_eq!(
+        sp["properties"]["备注"],
+        json!({ "type": "string", "nullable": true, "readOnly": true }),
+        "a fully qualified annotation use is still the annotation, and `name` renames the key"
+    );
+    assert!(sp["properties"].get("note").is_none());
+}
+
+#[test]
+fn the_rules_still_answer_above_the_annotation() {
+    let rules = "field.name[com.x.Spec.login]=账号\nfield.type[com.x.Spec.size]=java.lang.String\nignore.field=held\n";
+    let (_, parts) = read_in(&swagger(Some(rules)), "Spec", "com.x.Spec");
+    let spec = &parts["Spec"];
+    assert!(spec["properties"].get("账号").is_some(), "{:?}", spec["properties"]);
+    assert!(spec["properties"].get("user_name").is_none(), "`field.name` is the name the document uses");
+    assert_eq!(
+        spec["properties"]["size"],
+        json!({ "type": "string", "default": "10" }),
+        "a rule that makes the field text leaves the number bounds it was written with behind"
+    );
+    assert!(spec["properties"].get("held").is_none());
+}
+
+#[test]
+fn a_class_that_is_hidden_never_reaches_the_document() {
+    let files = vec![
+        ("m/src/main/java/com/x/Carries.java", "package com.x;\npublic class Carries { private Hidden hole; }\n"),
+        (
+            "m/src/main/java/com/x/Hidden.java",
+            "package com.x;\nimport io.swagger.v3.oas.annotations.media.Schema;\n@Schema(hidden = true)\npublic class Hidden { private String a; }\n",
+        ),
+    ];
+    let (one, parts) = read_in(&files, "Hidden", "com.x.Carries");
+    assert_eq!(one["description"], "com.x.Hidden：源码把它标为隐藏，不展开");
+    assert!(one.get("type").is_none(), "nothing is known about its shape, so none is claimed");
+    assert!(parts.get("Hidden").is_none(), "a type the source hides is not filed as a model");
+}
