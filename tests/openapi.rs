@@ -38,7 +38,11 @@ fn the_document_names_the_project_and_holds_one_entry_per_verb() {
     assert_eq!(doc["info"]["title"], json!("shop"));
     assert!(doc["info"]["description"].as_str().is_some_and(|text| !text.is_empty()));
     let keys = doc["paths"].as_object().unwrap().keys().collect::<Vec<_>>();
-    assert_eq!(keys, ["/basic/operator/list", "/basic/operator/pageList"]);
+    assert_eq!(
+        keys,
+        ["/basic/operator/pageList", "/basic/operator/list"],
+        "the paths read in the order the controller declares their handlers"
+    );
     assert!(doc["paths"]["/basic/operator/pageList"].get("post").is_some());
     // A mapping that answers any verb has no word in OpenAPI: the panel lists it as a GET, and so
     // does the document, rather than dropping the endpoint.

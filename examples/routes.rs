@@ -3,8 +3,10 @@
 //! The plugin's own scan runs inside the IDE; this reads the same files straight from the
 //! filesystem, so a scanner change can be checked against a real project without launching it.
 
-use code2api::resolve::{Config, Index, MemorySources, is_build_output, is_source};
-use code2api::route::scan;
+use code2api::resolve::{Classes, Config, Index, MemorySources, is_build_output, is_source};
+use code2api::route::{Route, scan};
+use code2api::schema::{Ctx, Registry};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -64,6 +66,7 @@ fn main() {
         "{typed} routes carry a signature, {bodies} take a body or a part, {models} build an argument from request fields"
     );
     println!("{took:?} ({} parsing, {:?} rules and config)", parsed.as_millis(), took - parsed);
+    read_models(&Classes::new(&index), &mut cfg, &routes);
     for missing in routes.iter().flat_map(|r| &r.unresolved) {
         println!("unresolved: {missing}");
     }
@@ -72,6 +75,46 @@ fn main() {
     }
     if unread > 0 {
         println!("{unread} files could not be read");
+    }
+}
+
+/// What the endpoints would file as data models, and grouped, what the reader had to give up on.
+fn read_models(classes: &Classes<'_>, cfg: &mut Config, routes: &[Route]) {
+    let mut registry = Registry::new(classes, cfg);
+    let mut read = 0usize;
+    for route in routes {
+        let Some(decl) = classes.at(&route.class) else { continue };
+        let ctx = Ctx::at(&decl);
+        read += 1;
+        for arg in &route.args {
+            if let Some(ty) = &arg.ty {
+                registry.of(ty, &ctx);
+            }
+        }
+        if let Some(ty) = &route.returns {
+            registry.of(ty, &ctx);
+        }
+    }
+    let notes = std::mem::take(&mut registry.notes);
+    let filed = registry.parts().as_object().map(|parts| parts.len()).unwrap_or(0);
+    println!("{filed} models behind the signatures of {read} endpoints, {} notes", notes.len());
+    let mut reasons: HashMap<&str, (usize, String)> = HashMap::new();
+    for note in &notes {
+        let reason = note.split_once('：').map(|(_, rest)| rest).unwrap_or(note);
+        let here = reasons.entry(reason).or_insert((0, note.clone()));
+        here.0 += 1;
+    }
+    let mut reasons = reasons.into_iter().collect::<Vec<_>>();
+    reasons.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+    for (reason, (at, example)) in reasons.into_iter().take(8) {
+        println!("{at}× {reason}  e.g. {example}");
+    }
+    // The names with no source: what a platform table would grow from.
+    let mut absent = notes.iter().filter_map(|n| n.strip_suffix("：项目里没有这个类型")).collect::<Vec<_>>();
+    absent.sort_unstable();
+    absent.dedup();
+    if !absent.is_empty() {
+        println!("{} distinct names had no source: {}", absent.len(), absent.join(", "));
     }
 }
 

@@ -16,7 +16,8 @@ crate-type = ["cdylib", "rlib"]
 # Cargo fails every command when a listed path is missing.
 openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", branch = "main" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `preserve_order` is what keeps a model's fields in the order the class writes them.
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
 opt-level = "s"

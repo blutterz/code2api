@@ -112,10 +112,9 @@ fn the_first_upload_asks_three_questions_and_sends_one_document() {
     );
     let doc: Value = serde_json::from_str(body["input"].as_str().unwrap()).unwrap();
     assert_eq!(doc["info"]["title"], json!("shop"));
-    assert_eq!(
-        doc["paths"].as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["/basic/operator/list", "/basic/operator/pageList"]
-    );
+    let mut paths = doc["paths"].as_object().unwrap().keys().collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(paths, ["/basic/operator/list", "/basic/operator/pageList"], "both handlers ride in one document");
 
     // The answers are kept, so the next run does not ask again.
     assert_eq!(mock.storage()["apifox.project"], "1024");

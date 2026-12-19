@@ -6,6 +6,8 @@
 //! exported view. `resolve` joins the two: the tree indexed once, names resolved inside it,
 //! constants folded, and the placeholders the rules files write answered from `application.yml`.
 //! `route` reads the annotations through that join and answers what HTTP the project serves.
+//! `schema` reads a type as data: what JSON a type written in a handler or a field arrives as, and the
+//! models a document files them in.
 //! `openapi` turns those routes into the document an API tool imports, and `apifox` is the upload:
 //! the questions asked, the request sent, and the counters that came back.
 //! `state` is the host end of it: the same scan read through the IDE's file APIs, and the rows the
@@ -23,6 +25,7 @@ pub mod lang;
 pub mod openapi;
 pub mod resolve;
 pub mod route;
+pub mod schema;
 mod state;
 
 use openidea_plugin::endpoints::{Endpoint, EndpointsProvider};
