@@ -20,6 +20,8 @@ fn route(path: &str, method: Option<&str>) -> Route {
         headers: Vec::new(),
         consumes: Vec::new(),
         produces: Vec::new(),
+        args: Vec::new(),
+        returns: None,
         unresolved: Vec::new(),
     }
 }

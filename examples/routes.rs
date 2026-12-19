@@ -25,9 +25,44 @@ fn main() {
     let routes = scan(&index, &mut cfg);
     let took = started.elapsed();
     for route in &routes {
-        println!("{}  {}:{}  {}#{}", route.display(), route.file, route.line, route.class, route.function);
+        let bound = route
+            .args
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} {}{}{}",
+                    p.source.label(),
+                    p.name,
+                    p.ty.as_ref().map(|t| format!(": {}", t.display())).unwrap_or_default(),
+                    if p.required { "" } else { "?" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ret = route.returns.as_ref().map(|t| t.display()).unwrap_or_else(|| "-".to_string());
+        println!(
+            "{}  {}:{}  {}#{}  ({}) -> {}",
+            route.display(),
+            route.file,
+            route.line,
+            route.class,
+            route.function,
+            bound,
+            ret
+        );
     }
     println!("{} routes, {} sources read", routes.len(), index.models().count());
+    let typed = routes.iter().filter(|r| !r.args.is_empty() || r.returns.is_some()).count();
+    let bodies = routes
+        .iter()
+        .filter(|r| {
+            r.args.iter().any(|p| matches!(p.source, code2api::route::Source::Body | code2api::route::Source::Form))
+        })
+        .count();
+    let models = routes.iter().filter(|r| r.args.iter().any(|p| p.source == code2api::route::Source::Model)).count();
+    println!(
+        "{typed} routes carry a signature, {bodies} take a body or a part, {models} build an argument from request fields"
+    );
     println!("{took:?} ({} parsing, {:?} rules and config)", parsed.as_millis(), took - parsed);
     for missing in routes.iter().flat_map(|r| &r.unresolved) {
         println!("unresolved: {missing}");

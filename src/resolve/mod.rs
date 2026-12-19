@@ -13,7 +13,7 @@ pub mod config;
 pub mod constexpr;
 pub mod index;
 
-pub use classes::{Classes, Decl, Resolution, Via};
+pub use classes::{Classes, Decl, Resolution, Via, scalar};
 pub use config::{Config, Expanded};
 pub use constexpr::Folder;
 pub use index::{Index, TypeRef};

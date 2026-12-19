@@ -7,7 +7,59 @@
 pub mod spring;
 
 use crate::lang::jvm::ClassKind;
+use crate::lang::typeexpr::Ty;
 use crate::resolve::{Classes, Config, Index};
+
+/// Where a handler argument's value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A `{brace}` in the path.
+    Path,
+    /// The query string: `@RequestParam`, and a bare value such as `int page`.
+    Query,
+    /// `@RequestHeader`.
+    Header,
+    /// `@CookieValue`.
+    Cookie,
+    /// `@RequestBody`: the whole body, decoded as JSON.
+    Body,
+    /// `@RequestPart`, or a form field bound by name.
+    Form,
+    /// An unannotated object: Spring fills its fields from the request, so it is not one parameter.
+    Model,
+}
+
+impl Source {
+    /// One word for a reader: `path`, `query`, `body`. Not the OpenAPI `in:` spelling — a body is a
+    /// request body there, and a form is a media type with fields.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "header",
+            Self::Cookie => "cookie",
+            Self::Body => "body",
+            Self::Form => "form",
+            Self::Model => "model",
+        }
+    }
+}
+
+/// One argument a handler takes, as the framework binds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Param {
+    /// What the request calls it: the annotation's own name wins over the argument's.
+    pub name: String,
+    pub source: Source,
+    /// The type as written. `None` only when the source declares none.
+    pub ty: Option<Ty>,
+    /// Whether a request without it is a bad request.
+    pub required: bool,
+    /// The value used when the request omits it: `@RequestParam(defaultValue = "10")`.
+    pub default: Option<String>,
+    /// What the author says it is, from the doc tag or nothing.
+    pub description: Option<String>,
+}
 
 /// One HTTP endpoint, as written in the source that declares it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +88,10 @@ pub struct Route {
     pub consumes: Vec<String>,
     /// `produces`, as written.
     pub produces: Vec<String>,
+    /// The handler's arguments, as the framework binds them. Empty for a handler that takes none.
+    pub args: Vec<Param>,
+    /// What the handler returns, as written: the body a caller reads.
+    pub returns: Option<Ty>,
     /// Text we could not read — an unfoldable constant, a `${…}` with no value. The route is still
     /// shown with these, so nothing disappears silently and nothing is invented.
     pub unresolved: Vec<String>,

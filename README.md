@@ -82,7 +82,7 @@ paths = ["../../openidea/sdk/rust/openidea-plugin"]
 检查：
 
 ```sh
-cargo test                              # 114 个测试，含对 mock host 发出请求的断言
+cargo test                              # 全部离线：对 mock host 发请求，再断言发出去的字节
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 openidea-plugin check .

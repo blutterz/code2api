@@ -335,6 +335,48 @@ const BUILTIN: &[(&str, &str)] = &[
 /// Java primitives, kept under the name source writes: the schema layer maps them by that.
 const PRIMITIVES: &[&str] = &["int", "long", "short", "byte", "float", "double", "boolean", "char", "void"];
 
+/// The names that mean one value rather than an object. Dates, `UUID` and the rest arrive in a
+/// request as text, so a handler argument of one of these is a parameter, not a model.
+const SCALARS: &[&str] = &[
+    "boolean",
+    "byte",
+    "short",
+    "int",
+    "long",
+    "float",
+    "double",
+    "char",
+    "Boolean",
+    "Byte",
+    "Short",
+    "Integer",
+    "Long",
+    "Float",
+    "Double",
+    "Character",
+    "Number",
+    "String",
+    "CharSequence",
+    "BigDecimal",
+    "BigInteger",
+    "UUID",
+    "URI",
+    "URL",
+    "Date",
+    "Time",
+    "Timestamp",
+    "LocalDate",
+    "LocalTime",
+    "LocalDateTime",
+    "OffsetDateTime",
+    "ZonedDateTime",
+    "Instant",
+    "Duration",
+    "Period",
+    "Int",
+    "Char",
+];
+
 /// Kotlin's implicit imports, tried after the project's own package.
 const KOTLIN_DEFAULTS: &[&str] = &["kotlin", "kotlin.collections", "kotlin.text", "java.lang", "java.util"];
 
@@ -349,6 +391,14 @@ pub fn builtin(written: &str) -> Option<&'static str> {
         return Some(primitive);
     }
     BUILTIN.iter().find(|(s, _)| *s == name).map(|(_, f)| *f)
+}
+
+/// Whether a written type carries one value: what decides between a query parameter and a model
+/// object when a handler argument has no annotation to say.
+pub fn scalar(written: &str) -> bool {
+    let name = base(written);
+    let last = name.rsplit('.').next().unwrap_or(name);
+    PRIMITIVES.iter().chain(SCALARS).any(|s| *s == name || *s == last)
 }
 
 /// Whether a dotted name belongs to a platform library rather than to the project.

@@ -6,11 +6,13 @@
 //! `@RequestMapping`, and the method's own mapping. Each is folded against the project first, so
 //! `@GetMapping(UserApi.LIST)` is the path the server answers rather than the name source wrote.
 
-use super::{Route, join, normalize, overlap};
+use super::{Param, Route, Source, join, normalize, overlap};
 use crate::config::{Site, What};
 use crate::lang::FileModel;
-use crate::lang::jvm::{AnnValue, Annotation, ClassDecl, ClassKind, FnDecl};
-use crate::resolve::{Classes, Config, Decl, Folder, TypeRef, module_of};
+use crate::lang::doc::Doc;
+use crate::lang::jvm::{AnnValue, Annotation, Arg, ClassDecl, ClassKind, FnDecl};
+use crate::lang::typeexpr::{Ty, TyKind};
+use crate::resolve::{Classes, Config, Decl, Folder, TypeRef, module_of, scalar};
 
 /// Classes annotated with one of these serve HTTP, whether or not they also carry a mapping.
 const CONTROLLERS: &[&str] = &["RestController", "Controller"];
@@ -112,6 +114,7 @@ fn handlers(
         let conditions =
             ["params", "headers", "consumes", "produces"].map(|name| conditions(cfg, &module, map.written, name));
         let [params, headers, consumes, produces] = conditions;
+        let (args, returns) = signature(fold.classes(), cfg, file, &t.fqn, f);
         for verb in verbs(&map, &scope.verbs) {
             for base in &scope.bases {
                 for (path, unresolved) in &paths {
@@ -147,6 +150,8 @@ fn handlers(
                         headers: headers.clone(),
                         consumes: consumes.clone(),
                         produces: produces.clone(),
+                        args: args.clone(),
+                        returns: returns.clone(),
                         unresolved: missing,
                     });
                 }
@@ -154,6 +159,136 @@ fn handlers(
         }
     }
     out
+}
+
+/// Arguments the container hands the handler instead of the request carrying them: they belong to the
+/// implementation, so the endpoint's contract does not mention them.
+const INJECTED: &[&str] = &[
+    "HttpServletRequest",
+    "HttpServletResponse",
+    "HttpSession",
+    "ServletRequest",
+    "ServletResponse",
+    "WebRequest",
+    "NativeWebRequest",
+    "ServerHttpRequest",
+    "ServerHttpResponse",
+    "BindingResult",
+    "Errors",
+    "ValidateResult",
+    "Model",
+    "ModelMap",
+    "RedirectAttributes",
+    "ServletRequestAttributes",
+    "Principal",
+    "Locale",
+    "TimeZone",
+    "UriComponentsBuilder",
+];
+
+/// Wrappers that carry a body rather than being one: what the caller reads is what sits inside.
+const WRAPPED: &[&str] = &["ResponseEntity", "HttpEntity", "Callable", "CompletableFuture", "CompletionStage"];
+
+/// What a handler takes and what it gives back: read once per handler, as the conditions are, since
+/// none of it depends on which path or verb answered.
+fn signature(
+    classes: &Classes<'_>,
+    cfg: &mut Config,
+    file: &FileModel,
+    ty: &str,
+    f: &FnDecl,
+) -> (Vec<Param>, Option<Ty>) {
+    let args = f.params.iter().filter_map(|a| param(classes, cfg, file, ty, a, f.doc.as_ref())).collect();
+    (args, returns(f.ret.as_ref()))
+}
+
+/// One argument: where its value comes from, and what it holds. `None` when the container supplies it,
+/// when the project's rules drop it, or when there is nothing to name it by.
+fn param(
+    classes: &Classes<'_>,
+    cfg: &mut Config,
+    file: &FileModel,
+    ty: &str,
+    arg: &Arg,
+    doc: Option<&Doc>,
+) -> Option<Param> {
+    let written = arg.ty.as_ref()?;
+    if INJECTED.iter().any(|name| written.is(name)) {
+        return None;
+    }
+    let binding = BINDINGS.iter().find(|(name, _)| arg.has_ann(name));
+    let ann = binding.and_then(|(name, _)| arg.ann(name));
+    let source = match binding {
+        Some((_, source)) => *source,
+        // No annotation to ask: a value is one request field, an upload is a part, and anything else
+        // is an object Spring builds out of the request — a model, not a parameter.
+        None if scalar(written.base_simple()) => Source::Query,
+        None if written.is("MultipartFile") => Source::Form,
+        None if declares_enum(classes, file, ty, written) => Source::Query,
+        None => Source::Model,
+    };
+    // The request's name: the annotation says it when the source spells one, as `@RequestParam("sortBy")`
+    // and Kotlin's `@RequestParam("sortBy") sortBy: String` both do.
+    let name = ann
+        .and_then(|a| a.str_arg("name").or_else(|| a.str_arg("value")))
+        .or_else(|| arg.name.clone())
+        .filter(|n| !n.is_empty())?;
+    let site = Site::new(&file.path, ty, &name, &arg.anns);
+    if cfg.book.is_ignored(What::Param, &site, false) {
+        return None;
+    }
+    let default = ann.and_then(|a| a.str_arg("defaultValue")).filter(|d| !d.is_empty());
+    Some(Param {
+        required: match source {
+            Source::Model => false,
+            _ => default.is_none() && ann.and_then(|a| a.bool_arg("required")).unwrap_or(true),
+        },
+        description: doc.and_then(|d| documented(d, &name)),
+        name,
+        source,
+        ty: Some(written.clone()),
+        default,
+    })
+}
+
+/// The annotation that fixes where an argument comes from, and the source it means.
+const BINDINGS: &[(&str, Source)] = &[
+    ("PathVariable", Source::Path),
+    ("RequestBody", Source::Body),
+    ("RequestPart", Source::Form),
+    ("RequestHeader", Source::Header),
+    ("CookieValue", Source::Cookie),
+    ("RequestParam", Source::Query),
+    ("ModelAttribute", Source::Model),
+];
+
+/// The `@param` line describing one argument.
+fn documented(doc: &Doc, name: &str) -> Option<String> {
+    doc.params().into_iter().find(|(named, _)| named == name).map(|(_, text)| text).filter(|text| !text.is_empty())
+}
+
+/// Whether a type is one the project writes as an enum: Spring binds it from a request field by name,
+/// so an unannotated argument of one is a parameter.
+fn declares_enum(classes: &Classes<'_>, file: &FileModel, enclosing: &str, written: &Ty) -> bool {
+    let name = written.base_simple();
+    !name.is_empty()
+        && classes.at(&classes.resolve(file, enclosing, name).fqn).is_some_and(|d| d.class.kind == ClassKind::Enum)
+}
+
+/// What the handler hands back: the body a caller reads, with a transport wrapper stepped through and
+/// nothing at all when the method returns no body.
+fn returns(ret: Option<&Ty>) -> Option<Ty> {
+    let ret = ret?;
+    if ret.is("void") || ret.is("Unit") || matches!(ret.kind, TyKind::Function { .. }) {
+        return None;
+    }
+    let inner = match &ret.kind {
+        TyKind::Name { args, .. } if args.len() == 1 && WRAPPED.iter().any(|name| ret.is(name)) => {
+            Some(args[0].clone())
+        }
+        _ => None,
+    };
+    Some(inner.unwrap_or_else(|| ret.clone()))
 }
 
 /// A mapping's `params`/`headers`/`consumes`/`produces` list, with `${…}` answered from the module.
