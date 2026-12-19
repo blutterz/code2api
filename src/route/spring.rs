@@ -9,8 +9,10 @@
 use super::{Param, Route, Source, join, normalize, overlap};
 use crate::config::{Site, What};
 use crate::lang::FileModel;
+use crate::lang::common::annotations;
 use crate::lang::doc::Doc;
 use crate::lang::jvm::{AnnValue, Annotation, Arg, ClassDecl, ClassKind, FnDecl};
+use crate::lang::lexer::lex;
 use crate::lang::typeexpr::{Ty, TyKind};
 use crate::resolve::{Classes, Config, Decl, Folder, TypeRef, module_of, scalar};
 
@@ -68,7 +70,7 @@ pub fn routes<'a>(
     }
 
     // `x-processDuplicatedPaths` is how a project says its methods repeat the class prefix.
-    let scope = Scope { prefix, bases, verbs, dedupe: duplicate_paths(cfg, &file.path) };
+    let scope = Scope { prefix, bases, verbs, dedupe: duplicate_paths(cfg, &file.path), told: Told::on(class) };
     let mut out = Vec::new();
     for f in class.fns() {
         let site = Site::new(&file.path, &t.fqn, &f.name, &f.anns);
@@ -87,6 +89,8 @@ struct Scope {
     bases: Vec<(String, Vec<String>)>,
     verbs: Vec<String>,
     dedupe: bool,
+    /// What the class's own annotations say about the endpoints it holds.
+    told: Told,
 }
 
 /// One handler: its mapping annotations crossed with the paths its class carries.
@@ -100,6 +104,11 @@ fn handlers(
 ) -> Vec<Route> {
     let mut out = Vec::new();
     let module = module_of(&file.path);
+    let mut told = scope.told.clone();
+    told.merge(f);
+    if told.drop {
+        return out;
+    }
     for map in f.anns.iter().filter_map(|a| mapping(fold.classes(), file, &t.fqn, a)) {
         let mut paths: Vec<(String, Vec<String>)> = mapped(fold, file, &t.fqn, map.written)
             .into_iter()
@@ -145,7 +154,15 @@ fn handlers(
                         method: verb.clone(),
                         path: full,
                         line: f.line,
-                        summary: f.summary().map(str::to_string),
+                        summary: told.summary.clone().or_else(|| f.summary().map(str::to_string)),
+                        description: told
+                            .description
+                            .clone()
+                            .or_else(|| f.doc.as_ref().map(|d| d.body.clone()).filter(|text| !text.is_empty())),
+                        tags: told.tags.clone(),
+                        operation_id: told.operation_id.clone(),
+                        deprecated: told.deprecated,
+                        responses: told.responses.clone(),
                         params: params.clone(),
                         headers: headers.clone(),
                         consumes: consumes.clone(),
@@ -159,6 +176,130 @@ fn handlers(
         }
     }
     out
+}
+
+/// What the API annotations say about an endpoint, over the words the doc comment carries.
+#[derive(Clone, Default)]
+struct Told {
+    summary: Option<String>,
+    description: Option<String>,
+    operation_id: Option<String>,
+    tags: Vec<String>,
+    deprecated: bool,
+    /// `@Operation(hidden = true)`, `@Hidden`, `@ApiIgnore`: the endpoint is not part of the API.
+    drop: bool,
+    /// The status codes the handler declares beside 200, as (`"404"`, "未找到").
+    responses: Vec<(String, String)>,
+}
+
+impl Told {
+    /// What the class says about every endpoint it holds.
+    fn on(class: &ClassDecl) -> Self {
+        let mut out = Self::default();
+        for a in &class.anns {
+            match a.simple() {
+                "Tag" => push(&mut out.tags, a.str_arg("name")),
+                "Api" => {
+                    let listed = a.list_arg("tags");
+                    if listed.is_empty() {
+                        push(&mut out.tags, a.str_arg("value"));
+                    } else {
+                        out.tags = listed;
+                    }
+                }
+                // A class the source hides serves nothing a document should show.
+                "ApiIgnore" => out.drop = true,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Adds what the handler itself says, which answers for one endpoint only.
+    fn merge(&mut self, f: &FnDecl) {
+        for a in &f.anns {
+            self.read(a);
+        }
+    }
+
+    fn read(&mut self, a: &Annotation) {
+        match a.simple() {
+            "Operation" => {
+                self.summary = a.str_arg("summary").or(self.summary.take());
+                self.description = a.str_arg("description").or(self.description.take());
+                self.operation_id = a.str_arg("operationId").or(self.operation_id.take());
+                let listed = a.list_arg("tags");
+                if !listed.is_empty() {
+                    self.tags = listed;
+                }
+                self.deprecated |= a.bool_arg("deprecated") == Some(true);
+                self.drop |= a.bool_arg("hidden") == Some(true);
+            }
+            "ApiOperation" => {
+                self.summary = a.str_arg("value").or_else(|| a.str_arg("summary")).or(self.summary.take());
+                self.description = a.str_arg("notes").or(self.description.take());
+                self.operation_id = a.str_arg("nickname").or(self.operation_id.take());
+                let listed = a.list_arg("tags");
+                if !listed.is_empty() {
+                    self.tags = listed;
+                }
+                self.drop |= a.bool_arg("hidden") == Some(true);
+            }
+            "Hidden" | "ApiIgnore" => self.drop = true,
+            "Deprecated" => self.deprecated = true,
+            "ApiResponse" => self.answer(a),
+            // `@ApiResponses({@ApiResponse(…), …})`: the answers are written inside.
+            "ApiResponses" => {
+                for inner in nested(a) {
+                    self.answer(&inner);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn answer(&mut self, a: &Annotation) {
+        let code = a
+            .str_arg("responseCode")
+            .or_else(|| a.arg("code").map(|v| v.raw().trim_matches('"').to_string()))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        let text = a.str_arg("description").or_else(|| a.str_arg("message")).unwrap_or_default();
+        self.responses.push((code, text));
+    }
+}
+
+/// Adds a name to a list that says nothing twice.
+fn push(into: &mut Vec<String>, one: Option<String>) {
+    if let Some(one) = one.filter(|n| !n.is_empty())
+        && !into.contains(&one)
+    {
+        into.push(one);
+    }
+}
+
+/// The annotations written as an argument of another one. The lexer leaves the `@` out of an
+/// expression, so the text is read back as the annotation it was.
+fn nested(a: &Annotation) -> Vec<Annotation> {
+    let mut out = Vec::new();
+    for arg in &a.args {
+        let mut texts = Vec::new();
+        collect(&arg.value, &mut texts);
+        for text in texts {
+            let written = format!("@{text}");
+            let lexed = lex(&written, false);
+            out.extend(annotations(&lexed.ts, 0).0);
+        }
+    }
+    out
+}
+
+fn collect(value: &AnnValue, into: &mut Vec<String>) {
+    match value {
+        AnnValue::Expr(text) if !text.trim().is_empty() => into.push(text.trim().to_string()),
+        AnnValue::Array(items) => items.iter().for_each(|v| collect(v, into)),
+        _ => {}
+    }
 }
 
 /// Arguments the container hands the handler instead of the request carrying them: they belong to the
@@ -218,6 +359,10 @@ fn param(
     }
     let binding = BINDINGS.iter().find(|(name, _)| arg.has_ann(name));
     let ann = binding.and_then(|(name, _)| arg.ann(name));
+    let told = Spoken::of(&arg.anns);
+    if told.drop {
+        return None;
+    }
     let source = match binding {
         Some((_, source)) => *source,
         // No annotation to ask: a value is one request field, an upload is a part, and anything else
@@ -231,23 +376,30 @@ fn param(
     // and Kotlin's `@RequestParam("sortBy") sortBy: String` both do.
     let name = ann
         .and_then(|a| a.str_arg("name").or_else(|| a.str_arg("value")))
+        .or(told.name)
         .or_else(|| arg.name.clone())
         .filter(|n| !n.is_empty())?;
     let site = Site::new(&file.path, ty, &name, &arg.anns);
     if cfg.book.is_ignored(What::Param, &site, false) {
         return None;
     }
-    let default = ann.and_then(|a| a.str_arg("defaultValue")).filter(|d| !d.is_empty());
+    let default = ann.and_then(|a| a.str_arg("defaultValue")).or(told.default).filter(|d| !d.is_empty());
     Some(Param {
         required: match source {
             Source::Model => false,
-            _ => default.is_none() && ann.and_then(|a| a.bool_arg("required")).unwrap_or(true),
+            _ => {
+                default.is_none()
+                    && told.required.unwrap_or_else(|| ann.and_then(|a| a.bool_arg("required")).unwrap_or(true))
+            }
         },
-        description: doc.and_then(|d| documented(d, &name)),
+        description: told.description.or_else(|| doc.and_then(|d| documented(d, &name))),
         name,
         source,
         ty: Some(written.clone()),
         default,
+        anns: arg.anns.clone(),
+        deprecated: told.deprecated,
+        example: told.example,
     })
 }
 
@@ -260,7 +412,51 @@ const BINDINGS: &[(&str, Source)] = &[
     ("CookieValue", Source::Cookie),
     ("RequestParam", Source::Query),
     ("ModelAttribute", Source::Model),
+    // springdoc: an object argument whose fields *are* the query parameters.
+    ("ParameterObject", Source::Model),
 ];
+
+/// What the API annotations say about one argument, beside what binds it: `@Parameter` and its 2.0
+/// spelling `@ApiParam`, and the marks that take the argument out of the endpoint.
+#[derive(Default)]
+struct Spoken {
+    name: Option<String>,
+    description: Option<String>,
+    required: Option<bool>,
+    example: Option<String>,
+    default: Option<String>,
+    deprecated: bool,
+    drop: bool,
+}
+
+impl Spoken {
+    fn of(anns: &[Annotation]) -> Self {
+        let mut out = Self::default();
+        for a in anns {
+            match a.simple() {
+                "Parameter" => {
+                    out.name = a.str_arg("name").or_else(|| out.name.take());
+                    out.description = a.str_arg("description").or_else(|| out.description.take());
+                    out.required = a.bool_arg("required").or(out.required);
+                    out.example = a.str_arg("example").or_else(|| out.example.take());
+                    out.deprecated |= a.bool_arg("deprecated") == Some(true);
+                    out.drop |= a.bool_arg("hidden") == Some(true);
+                }
+                "ApiParam" => {
+                    out.description = a.str_arg("value").or_else(|| out.description.take());
+                    out.required = a.bool_arg("required").or(out.required);
+                    out.example = a.str_arg("example").or_else(|| out.example.take());
+                    out.default = a.str_arg("defaultValue").or_else(|| out.default.take());
+                    out.drop |= a.bool_arg("hidden") == Some(true);
+                }
+                "Hidden" | "ApiIgnore" => out.drop = true,
+                "Deprecated" => out.deprecated = true,
+                _ => {}
+            }
+        }
+        out
+    }
+}
 
 /// The `@param` line describing one argument.
 fn documented(doc: &Doc, name: &str) -> Option<String> {

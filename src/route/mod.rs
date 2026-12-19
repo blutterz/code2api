@@ -6,7 +6,7 @@
 
 pub mod spring;
 
-use crate::lang::jvm::ClassKind;
+use crate::lang::jvm::{Annotation, ClassKind};
 use crate::lang::typeexpr::Ty;
 use crate::resolve::{Classes, Config, Index};
 
@@ -57,8 +57,15 @@ pub struct Param {
     pub required: bool,
     /// The value used when the request omits it: `@RequestParam(defaultValue = "10")`.
     pub default: Option<String>,
-    /// What the author says it is, from the doc tag or nothing.
+    /// What the author says it is, from the doc tag, `@Parameter`, or nothing.
     pub description: Option<String>,
+    /// The annotations written on the argument, so the document can ask what they say: `@Schema`,
+    /// the validation constraints, `@Parameter(example = …)`.
+    pub anns: Vec<Annotation>,
+    /// `@Parameter(deprecated)` or `@Deprecated`: the caller should not use it any more.
+    pub deprecated: bool,
+    /// A value written for it: `@Parameter(example = "42")`.
+    pub example: Option<String>,
 }
 
 /// One HTTP endpoint, as written in the source that declares it.
@@ -80,6 +87,16 @@ pub struct Route {
     pub line: u32,
     /// First doc line: the name a reader gives this endpoint.
     pub summary: Option<String>,
+    /// What the endpoint does: the doc comment's own paragraphs, or `@Operation(description)`.
+    pub description: Option<String>,
+    /// Where it groups in a reader's tree. Empty: the controller's own name.
+    pub tags: Vec<String>,
+    /// A stable id the source names: `@Operation(operationId)`.
+    pub operation_id: Option<String>,
+    /// The source says callers should stop using it: `@Deprecated`, `@Operation(deprecated)`.
+    pub deprecated: bool,
+    /// The other status codes the handler declares, as (`"404"`, "未找到").
+    pub responses: Vec<(String, String)>,
     /// `params` conditions, as written.
     pub params: Vec<String>,
     /// `headers` conditions, as written.

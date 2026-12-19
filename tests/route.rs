@@ -3,7 +3,7 @@
 //! module prefix from `application.yml` — the shapes `eairp`'s controllers actually use.
 
 use code2api::resolve::{Config, Index, MemorySources};
-use code2api::route::{Route, scan};
+use code2api::route::{Route, Source, scan};
 
 fn shop() -> MemorySources {
     let mut src = MemorySources::new();
@@ -208,4 +208,86 @@ fn kotlin_arrays_of_paths_cross_with_the_method_path() {
         shown(&scan(&index, &mut cfg)),
         vec!["GET /item/detail/{id}".to_string(), "GET /items/detail/{id}".to_string()]
     );
+}
+
+/// A controller written with the endpoint annotations on purpose, and the doc comment underneath.
+fn described() -> MemorySources {
+    let mut src = MemorySources::new();
+    src.add(
+        "core/src/main/java/com/shop/SpecController.java",
+        "package com.shop;\n\
+         import io.swagger.v3.oas.annotations.*;\n\
+         import io.swagger.v3.oas.annotations.responses.ApiResponse;\n\
+         import io.swagger.v3.oas.annotations.tags.Tag;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         @RestController\n\
+         @RequestMapping(\"/spec\")\n\
+         @Tag(name = \"规格\")\n\
+         public class SpecController {\n\
+             /**\n\
+              * 注释里的标题\n\
+              * 注释里的正文。\n\
+              *\n\
+              * @param page 分页页码\n\
+              */\n\
+             @Operation(summary = \"注解标题\", description = \"注解正文\", operationId = \"specPage\", tags = {\"分页\"}, deprecated = true)\n\
+             @ApiResponse(responseCode = \"404\", description = \"没有这个页\")\n\
+             @ApiResponses({@ApiResponse(code = 500, message = \"服务不可用\")})\n\
+             @GetMapping(\"page\")\n\
+             public String page(@RequestParam(defaultValue = \"1\") @Parameter(description = \"页码\", example = \"2\") Integer page,\n\
+                               @Parameter(hidden = true) String secret,\n\
+                               @ParameterObject Query query,\n\
+                               @Hidden String gone) { return null; }\n\
+             /**\n\
+              * 只有注释。\n\
+              * 这里还有正文。\n\
+              */\n\
+             @GetMapping(\"noted\")\n\
+             public String noted() { return null; }\n\
+             @Operation(hidden = true)\n\
+             @GetMapping(\"gone\")\n\
+             public String hidden() { return null; }\n\
+         }\n",
+    );
+    src.add("core/src/main/java/com/shop/Query.java", "package com.shop;\npublic class Query { private String q; }\n");
+    src
+}
+
+#[test]
+fn the_endpoint_annotations_answer_for_the_endpoint() {
+    let src = described();
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    assert_eq!(
+        shown(&routes),
+        ["GET /spec/page", "GET /spec/noted"],
+        "`@Operation(hidden = true)` takes a handler out, as `@ignore` does"
+    );
+    let page = routes.iter().find(|r| r.function == "page").unwrap();
+    assert_eq!(page.summary.as_deref(), Some("注解标题"), "the annotation speaks before the comment");
+    assert_eq!(page.description.as_deref(), Some("注解正文"));
+    assert_eq!(page.operation_id.as_deref(), Some("specPage"));
+    assert_eq!(page.tags, ["分页"], "`@Operation(tags)` outranks the class's `@Tag`");
+    assert!(page.deprecated);
+    assert_eq!(
+        page.responses,
+        vec![("404".to_string(), "没有这个页".to_string()), ("500".to_string(), "服务不可用".to_string())],
+        "a repeated `@ApiResponse` and the list one both say the same"
+    );
+    let names: Vec<&str> = page.args.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["page", "query"], "`@Parameter(hidden)` and `@Hidden` leave the signature");
+    let arg = &page.args[0];
+    assert_eq!(arg.description.as_deref(), Some("页码"), "`@Parameter` is said before the `@param` line");
+    assert_eq!(arg.example.as_deref(), Some("2"));
+    assert!(!arg.required, "a parameter with a default is not one a request must carry");
+    assert_eq!(page.args[1].source, Source::Model, "`@ParameterObject` is fields in the query, not one value");
+    let noted = routes.iter().find(|r| r.function == "noted").unwrap();
+    assert_eq!(noted.summary.as_deref(), Some("只有注释。"));
+    assert_eq!(
+        noted.description.as_deref(),
+        Some("这里还有正文。"),
+        "the comment's own paragraphs are the description"
+    );
+    assert_eq!(noted.tags, ["规格"], "a handler that names none takes the class's `@Tag`");
 }
