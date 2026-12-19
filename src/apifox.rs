@@ -3,7 +3,7 @@
 //! The token never passes through here. The request carries the literal `{{secret:apifox_token}}`
 //! and the host substitutes it on the way out, so no path in this plugin can print or store it.
 
-use crate::openapi::document;
+use crate::openapi::Built;
 use crate::route::Route;
 use openidea_plugin::{Error, HttpRequest, HttpResponse, PickItem, host};
 use serde_json::{Value, json};
@@ -119,8 +119,9 @@ impl Outcome {
 }
 
 /// Uploads `routes` as one OpenAPI document, asking the questions the settings left open, and
-/// answers the line to show when it finished.
-pub fn upload(routes: &[Route], title: &str) -> Result<String, Error> {
+/// answers the line to show when it finished. `build` turns the routes and the folder into the
+/// document: the caller owns the parsed project, this module only sends what it is handed.
+pub fn upload(routes: &[Route], title: &str, build: &mut dyn FnMut(&[Route], &str) -> Built) -> Result<String, Error> {
     if routes.is_empty() {
         return Ok("这个范围内没有扫描到接口。".to_string());
     }
@@ -129,15 +130,15 @@ pub fn upload(routes: &[Route], title: &str) -> Result<String, Error> {
     settings.usable()?;
     let task = host::begin_task("上传接口到 Apifox", true);
     task.report(1, Some(4), Some("生成 OpenAPI 文档"));
-    let (doc, skipped) = document(routes, title, &settings.folder);
-    let Some(target) = settings.ask(routes.len(), skipped.len(), title)? else {
+    let built = build(routes, &settings.folder);
+    let Some(target) = settings.ask(routes.len(), built.skipped.len(), title)? else {
         return Ok("已取消上传。".to_string());
     };
     if task.is_cancelled() {
         return Ok("已取消上传。".to_string());
     }
     task.report(2, Some(4), Some("请求 Apifox"));
-    let outcome = match host::fetch(&settings.import_request(&doc, &target)) {
+    let outcome = match host::fetch(&settings.import_request(&built.doc, &target)) {
         Ok(response) => {
             task.report(3, Some(4), Some("读取结果"));
             Outcome::read(&response, target.from_settings)?
@@ -156,8 +157,11 @@ pub fn upload(routes: &[Route], title: &str) -> Result<String, Error> {
     };
     task.report(4, Some(4), Some("完成"));
     let mut line = outcome.line();
-    if !skipped.is_empty() {
-        line.push_str(&format!("；{} 个路径含未解析的占位符，未上传", skipped.len()));
+    if !built.skipped.is_empty() {
+        line.push_str(&format!("；{} 个路径含未解析的占位符，未上传", built.skipped.len()));
+    }
+    if !built.notes.is_empty() {
+        line.push_str(&format!("；{} 个类型没能完全展开", built.notes.len()));
     }
     if outcome.ok() { Ok(line) } else { Err(Error::Failed(format!("部分接口没有导入成功：{line}"))) }
 }
@@ -499,8 +503,8 @@ enum Decision {
 }
 
 impl Decision {
-    /// Offered in this order: merging first, since the document carries no data models and
-    /// overwriting would blank what someone added by hand in Apifox.
+    /// Offered in this order: merging first, since a scan of one controller describes part of an
+    /// interface, and overwriting would blank what someone completed by hand in Apifox.
     const ALL: [Decision; 4] = [Decision::Merge, Decision::Overwrite, Decision::Keep, Decision::Duplicate];
 
     fn id(self) -> &'static str {

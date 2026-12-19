@@ -2,8 +2,9 @@
 //! reader wants it — braces without their regular expressions, an unnamed mapping as a GET, and a
 //! path it could not answer left out rather than invented.
 
-use code2api::openapi::document;
-use code2api::route::Route;
+use code2api::openapi::{document, with_models};
+use code2api::resolve::{Classes, Config, Index, MemorySources};
+use code2api::route::{Route, scan};
 use serde_json::{Value, json};
 
 fn route(path: &str, method: Option<&str>) -> Route {
@@ -156,4 +157,167 @@ fn every_controller_lands_under_the_folder_the_settings_name() {
     // The tag stays the controller: a folder is where it is filed, not what it is called.
     assert_eq!(foldered["/basic/operator/list"]["get"]["tags"], json!(["OperatorController"]));
     assert_eq!(foldered["/basic/operator/list"]["get"]["x-apifox-folder"], json!("后端/eairp/OperatorController"));
+}
+
+/// A handler that takes a body, a query value, a path variable and an object of request fields, and
+/// answers with a generic wrapper — the shapes a document has to name.
+fn shaped() -> MemorySources {
+    let mut src = MemorySources::new();
+    src.add(
+        "core/src/main/java/com/shop/OperatorController.java",
+        "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         @RestController\n\
+         @RequestMapping(\"/operator\")\n\
+         public class OperatorController {\n\
+             @PostMapping(\"add\")\n\
+             public R<Long> add(@RequestBody OperatorBo bo, @RequestParam(defaultValue = \"1\") Integer page,\n\
+                                @PathVariable String id, @ParameterObject OperatorQuery query) { return null; }\n\
+             @PostMapping(\"upload\")\n\
+             public void upload(@RequestPart MultipartFile file, @RequestPart String kind) { }\n\
+             @GetMapping(\"gone\")\n\
+             public Unknown gone(@RequestBody Mystery body) { return null; }\n\
+         }\n",
+    );
+    src.add(
+        "core/src/main/java/com/shop/OperatorBo.java",
+        "package com.shop;\npublic class OperatorBo { private String name; private Long age; }\n",
+    );
+    src.add(
+        "core/src/main/java/com/shop/OperatorQuery.java",
+        "package com.shop;\npublic class OperatorQuery { private String keyword; }\n",
+    );
+    src.add(
+        "core/src/main/java/com/shop/R.java",
+        "package com.shop;\npublic class R<T> { private T data; private int code; }\n",
+    );
+    src
+}
+
+fn uploaded() -> (Value, Vec<String>) {
+    let src = shaped();
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let built = with_models(&routes, "shop", "", &Classes::new(&index), &mut cfg);
+    (built.doc, built.notes)
+}
+
+#[test]
+fn a_body_names_the_model_and_the_document_files_it() {
+    let (doc, notes) = uploaded();
+    assert!(
+        !notes.iter().any(|note| note.contains("OperatorBo") || note.contains("RLong")),
+        "the body and the answer were both read: {notes:?}"
+    );
+    let add = &doc["paths"]["/operator/add"]["post"];
+    assert_eq!(
+        add["requestBody"],
+        json!({
+            "required": true,
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OperatorBo" } } },
+        }),
+        "an argument the serializer decodes is a body, and the body is the model"
+    );
+    assert_eq!(
+        doc["components"]["schemas"]["OperatorBo"],
+        json!({
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "age": { "type": "integer", "format": "int64" } },
+        })
+    );
+    assert_eq!(
+        add["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({ "$ref": "#/components/schemas/RLong" })
+    );
+    assert_eq!(
+        doc["components"]["schemas"]["RLong"]["properties"]["data"],
+        json!({ "type": "integer", "format": "int64" }),
+        "the wrapper's type argument is read back into the class that declares it"
+    );
+}
+
+#[test]
+fn an_argument_becomes_the_parameter_the_request_sends_it_as() {
+    let (doc, _) = uploaded();
+    let params = doc["paths"]["/operator/add"]["post"]["parameters"].as_array().unwrap();
+    let named = |want: &str| params.iter().find(|p| p["name"] == json!(want)).cloned().unwrap_or(Value::Null);
+    assert_eq!(
+        named("page"),
+        json!({
+            "name": "page", "in": "query", "required": false,
+            "schema": { "type": "integer", "format": "int32", "default": 1 },
+        }),
+        "a parameter with a default is one a request may leave out"
+    );
+    assert_eq!(named("id"), json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }));
+    assert_eq!(
+        named("keyword"),
+        json!({ "name": "keyword", "in": "query", "required": false, "schema": { "type": "string" } }),
+        "the object bound from request fields is listed as its own fields, not as one value"
+    );
+    assert!(named("query").is_null(), "the object itself is never a parameter");
+}
+
+#[test]
+fn a_part_of_a_request_makes_it_multipart() {
+    let (doc, _) = uploaded();
+    let upload = &doc["paths"]["/operator/upload"]["post"];
+    assert_eq!(
+        upload["requestBody"]["content"],
+        json!({
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "file": { "type": "string", "format": "binary" },
+                        "kind": { "type": "string" },
+                    },
+                    "required": ["file", "kind"],
+                }
+            }
+        }),
+        "a file among the parts is what says so"
+    );
+    assert_eq!(
+        upload["responses"]["200"],
+        json!({ "description": "成功", "content": {} }),
+        "a handler that returns nothing claims no answer"
+    );
+}
+
+#[test]
+fn a_type_with_no_source_is_said_rather_than_invented() {
+    let (doc, notes) = uploaded();
+    let gone = &doc["paths"]["/operator/gone"]["get"];
+    assert_eq!(
+        gone["requestBody"]["content"]["application/json"]["schema"],
+        json!({ "description": "Mystery：项目里没有这个类型" }),
+        "the shape stays unknown, and the document says whose source was missing"
+    );
+    assert!(
+        notes.contains(&"Mystery：项目里没有这个类型".to_string()),
+        "the reader's reason reaches the uploader: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|note| note.starts_with("Unknown：项目里没有这个类型")),
+        "and the return type's too: {notes:?}"
+    );
+}
+
+#[test]
+fn a_document_without_a_class_table_claims_no_models() {
+    let src = shaped();
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let (doc, _) = document(&routes, "shop", "");
+    assert!(doc.get("components").is_none(), "nothing was read, so nothing is filed");
+    assert!(doc["info"]["description"].as_str().is_some_and(|text| text.contains("尚未包含")));
+    let add = &doc["paths"]["/operator/add"]["post"];
+    assert_eq!(
+        add["requestBody"]["content"],
+        json!({ "application/json": { "schema": {} } }),
+        "the body is still there, its shape left blank rather than guessed"
+    );
 }

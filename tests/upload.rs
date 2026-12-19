@@ -3,12 +3,22 @@
 //! the plugin builds the header with the literal placeholder and never reads the secret.
 
 use code2api::apifox::{check, forget_answers, upload};
+use code2api::openapi::{Built, document};
 use code2api::route::Route;
 use openidea_plugin::{Error, HttpResponse, host, mock::MockHost};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "tok-1234567890";
 const GRANTED: &[&str] = &["project.read", "storage", "secrets", "net:api.apifox.com"];
+
+/// An upload over a document built without a class table: the questions, the request and the answer
+/// are the same, and these tests are about nothing else.
+fn send(routes: &[Route], title: &str) -> Result<String, Error> {
+    upload(routes, title, &mut |list, under| {
+        let (doc, skipped) = document(list, title, under);
+        Built { doc, skipped, notes: Vec::new() }
+    })
+}
 
 fn route(path: &str, method: &str) -> Route {
     Route {
@@ -89,7 +99,7 @@ const THREE: [Option<&[&str]>; 3] = [Some(PROJECT), Some(MERGE), Some(GO)];
 fn the_first_upload_asks_three_questions_and_sends_one_document() {
     let mock = answered(&THREE);
     replies_with(&mock, counters(3, 1, 2, 0, json!([])));
-    assert_eq!(upload(&routes(), "shop").unwrap(), "新增 3 个、更新 1 个、跳过 2 个接口");
+    assert_eq!(send(&routes(), "shop").unwrap(), "新增 3 个、更新 1 个、跳过 2 个接口");
 
     let sent = mock.requests().remove(0);
     assert_eq!(sent.method, "POST");
@@ -133,11 +143,11 @@ fn the_first_upload_asks_three_questions_and_sends_one_document() {
 fn remembered_answers_are_not_asked_again() {
     let mock = answered(&THREE);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    upload(&routes(), "shop").unwrap();
+    send(&routes(), "shop").unwrap();
     // Only the go-ahead is scripted now: asking anything else would read a dismissed answer and
     // stop, and the upload would not have happened.
     mock.answer_next_prompt(Some(&["go"]));
-    assert_eq!(upload(&routes(), "shop").unwrap(), "新增 1 个、更新 0 个、跳过 0 个接口");
+    assert_eq!(send(&routes(), "shop").unwrap(), "新增 1 个、更新 0 个、跳过 0 个接口");
     assert_eq!(mock.requests().len(), 2);
     assert_eq!(mock.requests()[1].url, "https://api.apifox.com/v1/projects/1024/import-openapi?locale=zh-CN");
 }
@@ -148,7 +158,7 @@ fn a_project_id_in_the_settings_is_not_asked_for_and_not_remembered() {
     // answer and stop before anything went out.
     let mock = configured(&[Some(MERGE), Some(GO)], &[("projectId", "\"2048\"")]);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    assert_eq!(upload(&routes(), "shop").unwrap(), "新增 1 个、更新 0 个、跳过 0 个接口");
+    assert_eq!(send(&routes(), "shop").unwrap(), "新增 1 个、更新 0 个、跳过 0 个接口");
     assert_eq!(mock.requests().remove(0).url, "https://api.apifox.com/v1/projects/2048/import-openapi?locale=zh-CN");
     assert!(!mock.storage().contains_key("apifox.project"), "an answer the user wrote down is not copied into memory");
 }
@@ -157,7 +167,7 @@ fn a_project_id_in_the_settings_is_not_asked_for_and_not_remembered() {
 fn an_import_mode_in_the_settings_is_the_one_sent() {
     let mock = configured(&[Some(PROJECT), Some(GO)], &[("overwrite", "\"OVERWRITE_EXISTING\"")]);
     replies_with(&mock, counters(0, 4, 0, 0, json!([])));
-    upload(&routes(), "shop").unwrap();
+    send(&routes(), "shop").unwrap();
     let body: Value = serde_json::from_slice(&mock.requests().remove(0).body.unwrap()).unwrap();
     assert_eq!(body["options"]["endpointOverwriteBehavior"], "OVERWRITE_EXISTING");
     assert_eq!(body["options"]["schemaOverwriteBehavior"], "OVERWRITE_EXISTING");
@@ -169,7 +179,7 @@ fn an_import_mode_in_the_settings_is_the_one_sent() {
 fn being_asked_every_time_leaves_the_question_in_place() {
     let mock = configured(&THREE, &[("overwrite", "\"ASK\"")]);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    upload(&routes(), "shop").unwrap();
+    send(&routes(), "shop").unwrap();
     assert_eq!(mock.storage()["apifox.overwrite"], "AUTO_MERGE", "and the answer is remembered as before");
 }
 
@@ -177,7 +187,7 @@ fn being_asked_every_time_leaves_the_question_in_place() {
 fn a_folder_in_the_settings_files_every_controller_under_it() {
     let mock = configured(&THREE, &[("folder", "\" 后端/eairp/ \"")]);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    upload(&routes(), "shop").unwrap();
+    send(&routes(), "shop").unwrap();
     let body: Value = serde_json::from_slice(&mock.requests().remove(0).body.unwrap()).unwrap();
     let doc: Value = serde_json::from_str(body["input"].as_str().unwrap()).unwrap();
     assert_eq!(doc["paths"]["/basic/operator/list"]["get"]["x-apifox-folder"], "后端/eairp/OperatorController");
@@ -188,7 +198,7 @@ fn a_private_server_is_where_the_upload_goes() {
     let private = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
     let mock = granted(&THREE, &[("server", "\"private\""), ("baseUrl", "\"https://apifox.corp.example/\"")], private);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    upload(&routes(), "shop").unwrap();
+    send(&routes(), "shop").unwrap();
     assert_eq!(
         mock.requests().remove(0).url,
         "https://apifox.corp.example/v1/projects/1024/import-openapi?locale=zh-CN"
@@ -202,7 +212,7 @@ fn an_address_that_is_not_a_server_stops_the_upload_and_names_the_field() {
     for url in ["http://apifox.corp.example", "apifox.internal", "https://", "https://a b", ""] {
         let mock = configured(&[], &[("server", "\"private\""), ("baseUrl", &format!("\"{url}\""))]);
         replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-        let error = format!("{}", upload(&routes(), "shop").unwrap_err());
+        let error = format!("{}", send(&routes(), "shop").unwrap_err());
         assert!(error.contains("「私有化部署」的服务器地址"), "for {url:?}: {error}");
         assert_eq!(mock.fetches(), 0, "for {url:?}");
         assert_eq!(mock.opened_settings(), [Some("upload".to_string())], "for {url:?}");
@@ -212,7 +222,7 @@ fn an_address_that_is_not_a_server_stops_the_upload_and_names_the_field() {
 #[test]
 fn a_project_id_that_is_not_a_number_is_corrected_on_the_settings_page() {
     let mock = configured(&[Some(GO)], &[("projectId", "\"eairp\"")]);
-    let error = format!("{}", upload(&routes(), "shop").unwrap_err());
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("不是项目 ID"), "said: {error}");
     assert_eq!(mock.opened_settings(), [Some("upload".to_string())], "and it opens where it can be fixed");
     assert_eq!(mock.requests().len(), 0);
@@ -230,7 +240,7 @@ fn a_refused_project_from_the_settings_is_left_for_the_user_to_change() {
             body: r#"{"errorMessage":"No project maintainer privilege"}"#.as_bytes().to_vec(),
         },
     );
-    let error = format!("{}", upload(&routes(), "shop").unwrap_err());
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("设置 › 插件 › Code2Api"), "said: {error}");
     assert_eq!(
         mock.storage().get("apifox.project"),
@@ -246,7 +256,7 @@ fn dismissing_a_question_sends_nothing_and_is_not_reported_as_a_failure() {
         answers[dismissed] = None;
         let mock = answered(&answers);
         replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-        assert_eq!(upload(&routes(), "shop").unwrap(), "已取消上传。", "question {dismissed} dismissed");
+        assert_eq!(send(&routes(), "shop").unwrap(), "已取消上传。", "question {dismissed} dismissed");
         assert_eq!(mock.requests().len(), 0, "a dismissed question sends nothing");
     }
 }
@@ -255,7 +265,7 @@ fn dismissing_a_question_sends_nothing_and_is_not_reported_as_a_failure() {
 fn a_project_id_that_is_not_a_number_is_refused_before_anything_is_sent() {
     let mock = answered(&[Some(&["eairp"][..])]);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    let error = upload(&routes(), "shop").unwrap_err();
+    let error = send(&routes(), "shop").unwrap_err();
     assert!(matches!(error, Error::Invalid(_)), "got {error:?}");
     assert!(format!("{error}").contains("不是项目 ID"), "said: {error}");
     assert_eq!(mock.requests().len(), 0);
@@ -283,7 +293,7 @@ fn a_project_apifox_refuses_is_not_remembered_for_the_next_upload() {
             body: r#"{"errorMessage":"No project maintainer privilege"}"#.as_bytes().to_vec(),
         },
     );
-    let error = format!("{}", upload(&routes(), "shop").unwrap_err());
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("No project maintainer privilege"), "said: {error}");
     assert!(error.contains("项目 ID 已清除"), "said: {error}");
     assert_eq!(host::storage::get("apifox.project").unwrap(), None, "the refused project is not used again");
@@ -294,7 +304,7 @@ fn a_project_apifox_refuses_is_not_remembered_for_the_next_upload() {
 fn a_refused_token_keeps_the_project_remembered() {
     let mock = remembered("1024", "AUTO_MERGE");
     replies_with(&mock, HttpResponse { status: 401, headers: vec![], body: "Unauthorized Error".as_bytes().to_vec() });
-    let error = format!("{}", upload(&routes(), "shop").unwrap_err());
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("401"), "said: {error}");
     assert_eq!(
         host::storage::get("apifox.project").unwrap().as_deref(),
@@ -309,7 +319,7 @@ fn forgetting_answers_brings_the_first_question_back() {
     assert_eq!(forget_answers(), "已清除记住的项目 ID、导入方式，下次上传会重新问。");
     assert!(host::storage::keys("apifox.").unwrap().is_empty());
     // The project question is asked again, so the answer meant for the go-ahead lands there instead.
-    let error = format!("{}", upload(&routes(), "shop").unwrap_err());
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("不是项目 ID"), "said: {error}");
     assert_eq!(forget_answers(), "没有记住过 Apifox 项目 ID 和导入方式，下次上传会照常问。");
 }
@@ -320,7 +330,7 @@ fn a_path_that_was_never_answered_is_left_out_and_said_so() {
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     let mut some = routes();
     some.push(route("${module.base}/silent", "POST"));
-    let line = upload(&some, "shop").unwrap();
+    let line = send(&some, "shop").unwrap();
     assert_eq!(line, "新增 1 个、更新 0 个、跳过 0 个接口；1 个路径含未解析的占位符，未上传");
     let sent = mock.requests().remove(0);
     let body: Value = serde_json::from_slice(&sent.body.unwrap()).unwrap();
@@ -337,7 +347,7 @@ fn a_partial_import_never_reads_as_a_success() {
         { "message": "字段类型无法识别", "code": 422 },
     ]);
     replies_with(&mock, counters(1, 0, 0, 2, errors));
-    let error = upload(&routes(), "shop").unwrap_err();
+    let error = send(&routes(), "shop").unwrap_err();
     let said = format!("{error}");
     assert!(said.contains("部分接口没有导入成功"), "said: {said}");
     assert!(said.contains("2 个失败"), "said: {said}");
@@ -349,15 +359,15 @@ fn a_partial_import_never_reads_as_a_success() {
 fn an_answer_that_is_not_an_import_result_is_not_read_as_one() {
     let mock = answered(&THREE);
     replies_with(&mock, HttpResponse { status: 401, headers: vec![], body: b"unauthorized".to_vec() });
-    assert!(format!("{}", upload(&routes(), "shop").unwrap_err()).contains("Apifox 返回 401"));
+    assert!(format!("{}", send(&routes(), "shop").unwrap_err()).contains("Apifox 返回 401"));
 
     let mock = answered(&THREE);
     replies_with(&mock, HttpResponse { status: 200, headers: vec![], body: b"<html>login</html>".to_vec() });
-    assert!(format!("{}", upload(&routes(), "shop").unwrap_err()).contains("不是 JSON"));
+    assert!(format!("{}", send(&routes(), "shop").unwrap_err()).contains("不是 JSON"));
 
     let mock = answered(&THREE);
     replies_with(&mock, HttpResponse { status: 200, headers: vec![], body: b"{\"data\":{}}".to_vec() });
-    assert!(format!("{}", upload(&routes(), "shop").unwrap_err()).contains("没有给出导入结果"));
+    assert!(format!("{}", send(&routes(), "shop").unwrap_err()).contains("没有给出导入结果"));
 }
 
 #[test]
@@ -365,7 +375,7 @@ fn an_expired_api_version_says_what_has_to_change() {
     let mock = answered(&THREE);
     let body = r#"{"success":false,"errorCode":"403001","errorMessage":"开放 API 版本号已失效，请使用最新的开放 API 版本号！"}"#;
     replies_with(&mock, HttpResponse { status: 403, headers: vec![], body: body.as_bytes().to_vec() });
-    let said = format!("{}", upload(&routes(), "shop").unwrap_err());
+    let said = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(said.contains("开放 API 版本号已失效"), "said: {said}");
     assert!(said.contains("插件需要跟上"), "said: {said}");
 }
@@ -377,14 +387,14 @@ fn a_request_that_fails_is_not_read_as_an_import() {
     // The mock rewrites a handler error into one failure once a secret has been filled, so this
     // proves the plugin does not turn a failed request into counters. What the user reads when they
     // press cancel is verified in the running app.
-    assert!(upload(&routes(), "shop").is_err());
+    assert!(send(&routes(), "shop").is_err());
 }
 
 #[test]
 fn the_token_appears_in_the_one_header_it_belongs_to() {
     let mock = answered(&THREE);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    upload(&routes(), "shop").unwrap();
+    send(&routes(), "shop").unwrap();
     let sent = mock.requests().remove(0);
     assert_eq!(sent.url.matches(TOKEN).count(), 0, "the token is not in the URL");
     assert_eq!(
@@ -408,7 +418,7 @@ fn a_refused_permission_opens_the_page_where_it_is_granted() {
     for answer in &THREE {
         mock.answer_next_prompt(*answer);
     }
-    let error = upload(&routes(), "shop").unwrap_err();
+    let error = send(&routes(), "shop").unwrap_err();
     assert!(format!("{error}").contains("api.apifox.com"), "said: {error}");
     assert_eq!(mock.opened_permissions(), 1, "the user is shown where to allow it");
     assert_eq!(mock.requests().len(), 0);
@@ -417,7 +427,7 @@ fn a_refused_permission_opens_the_page_where_it_is_granted() {
 #[test]
 fn without_a_token_the_upload_says_where_to_put_it() {
     let mock = MockHost::install().with_capabilities(GRANTED);
-    let error = upload(&routes(), "shop").unwrap_err();
+    let error = send(&routes(), "shop").unwrap_err();
     assert!(format!("{error}").contains("apifox_token"), "said: {error}");
     assert_eq!(mock.opened_permissions(), 1, "the page it names is the one that opens");
     assert_eq!(mock.fetches(), 0);
@@ -430,7 +440,7 @@ fn without_a_token_the_upload_says_where_to_put_it() {
 fn a_token_the_plugin_may_not_read_is_answered_like_a_missing_one() {
     let mock = MockHost::install().with_capabilities(&["project.read", "storage", "net:api.apifox.com"]);
     mock.set_secret("apifox_token", TOKEN);
-    let error = upload(&routes(), "shop").unwrap_err();
+    let error = send(&routes(), "shop").unwrap_err();
     assert!(format!("{error}").contains("钥匙串"), "said: {error}");
     assert_eq!(mock.opened_permissions(), 1);
     assert_eq!(mock.requests().len(), 0, "and no request went out with a header the host would not fill");
@@ -439,7 +449,7 @@ fn a_token_the_plugin_may_not_read_is_answered_like_a_missing_one() {
 #[test]
 fn an_empty_scope_is_answered_without_asking_anything() {
     let mock = answered(&[]);
-    assert_eq!(upload(&[], "shop").unwrap(), "这个范围内没有扫描到接口。");
+    assert_eq!(send(&[], "shop").unwrap(), "这个范围内没有扫描到接口。");
     assert_eq!(mock.fetches(), 0);
     assert!(mock.tasks().is_empty(), "nothing to report progress on");
 }

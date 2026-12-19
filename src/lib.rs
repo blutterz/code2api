@@ -51,9 +51,12 @@ impl Plugin for Code2Api {
         let line = match id {
             "scan" => Self::report(ctx)?.1.summary(),
             "upload" => {
-                let (host, report) = Self::report(ctx)?;
+                let (host, mut report) = Self::report(ctx)?;
                 let routes = host.scoped(&report.routes, &ctx.selected_paths());
-                apifox::upload(&routes, host.name())?
+                let name = host.name().to_string();
+                // The document is built inside the upload, after the settings' folder is known, from
+                // the project this scan already parsed.
+                apifox::upload(&routes, &name, &mut |list, under| report.document(list, &name, under))?
             }
             "forget" => apifox::forget_answers(),
             "check" => apifox::check()?,

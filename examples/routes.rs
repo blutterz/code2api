@@ -68,7 +68,27 @@ fn main() {
     );
     println!("{took:?} ({} parsing, {:?} rules and config)", parsed.as_millis(), took - parsed);
     let want = std::env::args().nth(2);
-    read_models(&Classes::new(&index), &mut cfg, &routes, want.as_deref());
+    let named = want.clone().filter(|w| !w.starts_with("--"));
+    read_models(&Classes::new(&index), &mut cfg, &routes, named.as_deref());
+    // `--doc=<path part>` writes the document an upload of the matching routes would send, so a real
+    // project's shapes can be read without the IDE and without reaching the network.
+    if let Some(part) = want.clone().and_then(|w| w.strip_prefix("--doc=").map(str::to_string)) {
+        let chosen: Vec<Route> = routes.iter().filter(|r| r.file.contains(&part)).cloned().collect();
+        let built = code2api::openapi::with_models(&chosen, "example", "", &Classes::new(&index), &mut cfg);
+        let text = serde_json::to_string_pretty(&built.doc).unwrap();
+        let out = PathBuf::from(format!("doc-{}.json", part.replace(['/', '.'], "_")));
+        std::fs::write(&out, &text).unwrap();
+        println!(
+            "{} operations, {} models, {} notes → {}",
+            chosen.len(),
+            built.doc["components"].as_object().map_or(0, |h| h["schemas"].as_object().unwrap().len()),
+            built.notes.len(),
+            out.display()
+        );
+        for note in &built.notes {
+            println!("note: {note}");
+        }
+    }
     for missing in routes.iter().flat_map(|r| &r.unresolved) {
         println!("unresolved: {missing}");
     }

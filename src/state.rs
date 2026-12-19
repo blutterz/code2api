@@ -6,7 +6,8 @@
 //! accepts so one unreadable route cannot drop the rest of the project's with it.
 
 use crate::lang::issue::Issue;
-use crate::resolve::{Config, Index, Sources, is_build_output};
+use crate::openapi::{self, Built};
+use crate::resolve::{Classes, Config, Index, Sources, is_build_output};
 use crate::route::{Route, scan};
 use openidea_plugin::endpoints::Endpoint;
 use openidea_plugin::{Error, Location, Position, Project, Range};
@@ -21,12 +22,16 @@ const SETTINGS_LIMIT: u32 = 500;
 /// The host's limits for one endpoint. Longer than these, the route is left out of the panel.
 const MAX_PATH: usize = 8192;
 
-/// What a scan found: the routes, and the files that cost a complaint on the way.
+/// What a scan found: the routes, the sources they were read from, and the files that cost a
+/// complaint on the way. The index and the config stay so an upload can read the field models the
+/// handlers' types name without parsing the project a second time.
 pub struct Report {
     pub routes: Vec<Route>,
     pub issues: Vec<Issue>,
     /// Sources parsed.
     pub files: usize,
+    index: Index,
+    cfg: Config,
 }
 
 impl Report {
@@ -43,6 +48,14 @@ impl Report {
             out.push_str(&format!("，{} 条提示", self.issues.len()));
         }
         out
+    }
+
+    /// The OpenAPI document for `routes`, with the data models read from the project's own types.
+    pub fn document(&mut self, routes: &[Route], title: &str, under: &str) -> Built {
+        // The two borrows are of separate fields: the class table reads the index, the model reader
+        // writes the rules it applies as it goes.
+        let Report { index, cfg, .. } = self;
+        openapi::with_models(routes, title, under, &Classes::new(index), cfg)
     }
 }
 
@@ -121,13 +134,13 @@ impl Host {
 
     /// Parses the project and answers what HTTP it serves.
     pub fn report(&self) -> Report {
-        let index = Index::scan_all(self);
+        let mut index = Index::scan_all(self);
         let mut cfg = Config::load(self);
         let routes = scan(&index, &mut cfg);
         let files = index.models().count();
-        let mut issues = index.issues;
-        issues.extend(cfg.issues);
-        Report { routes, issues, files }
+        let mut issues = std::mem::take(&mut index.issues);
+        issues.extend(std::mem::take(&mut cfg.issues));
+        Report { routes, issues, files, index, cfg }
     }
 
     /// The scan as the IDE lists it: one row per route, at the handler that declares it. The host

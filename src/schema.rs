@@ -19,6 +19,7 @@ use crate::lang::FileModel;
 use crate::lang::jvm::{AnnValue, Annotation, ClassDecl, ClassKind, PropDecl};
 use crate::lang::typeexpr::{Ty, TyKind, parse_type_str};
 use crate::resolve::{Classes, Config, Decl, Via};
+use crate::route::Param;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -104,6 +105,88 @@ impl<'a, 'b> Registry<'a, 'b> {
     /// The collected `components/schemas`, in name order.
     pub fn parts(self) -> Value {
         Value::Object(self.parts.into_iter().collect::<Map<_, _>>())
+    }
+
+    /// The models collected so far, leaving the reader empty again: a document writes them once its
+    /// operations have named everything they need.
+    pub fn held(&mut self) -> Value {
+        Value::Object(std::mem::take(&mut self.parts).into_iter().collect::<Map<_, _>>())
+    }
+
+    /// The shape of `ty` as written inside the declaration `owner`. `None` when that declaration has
+    /// no source: an endpoint whose controller was never read carries no model rather than a made-up one.
+    pub fn shape_of_written(&mut self, owner: &str, ty: &Ty) -> Option<Value> {
+        let decl = self.classes.at(owner)?;
+        Some(self.shape_of(ty, &Ctx::at(&decl), 0))
+    }
+
+    /// The shape of one handler argument: the type written beside it, with what `@Schema` says about
+    /// it and the constraints the annotations put on the parameter itself.
+    pub fn parameter(&mut self, arg: &Param, owner: &str) -> Option<Value> {
+        let decl = self.classes.at(owner)?;
+        let ctx = Ctx::at(&decl);
+        let mut told = Declared::default();
+        let mut holds = Checked::default();
+        for a in &arg.anns {
+            told.read(a);
+            holds.read(a);
+        }
+        let written = told
+            .arrives
+            .as_deref()
+            .and_then(|text| declared_type(text, told.format.as_deref(), ctx.file.kotlin))
+            .or_else(|| arg.ty.clone())?;
+        let schema = self.shape_of(&written, &ctx, 0);
+        let mut extra: Vec<(&str, Value)> = Vec::new();
+        if let Some(text) = told.description.clone().or_else(|| arg.description.clone()) {
+            extra.push(("description", json!(text)));
+        }
+        if let Some(one) = told.title.clone() {
+            extra.push(("title", json!(one)));
+        }
+        if told.nullable == Some(true) {
+            extra.push(("nullable", json!(true)));
+        }
+        if let Some(one) = told.format.clone() {
+            extra.push(("format", json!(one)));
+        }
+        for (key, given) in [("example", told.example.clone()), ("default", told.default.or(arg.default.clone()))] {
+            if let Some(one) = given {
+                extra.push((key, typed(&one, &schema)));
+            }
+        }
+        if let Some(list) = told.one_of.clone() {
+            extra.push(("enum", json!(list.iter().map(|one| typed(one, &schema)).collect::<Vec<_>>())));
+        }
+        for (key, value) in told.held.clone() {
+            if fits(key, &schema) {
+                extra.push((key, value));
+            }
+        }
+        for (key, value) in holds.written(&schema) {
+            if !extra.iter().any(|pair| pair.0 == key) {
+                extra.push((key, value));
+            }
+        }
+        Some(around(schema, extra))
+    }
+
+    /// An object argument as the fields it brings: name, shape, whether a request has to carry it.
+    /// `@ParameterObject` and a bare command object are these written into the query string, not one
+    /// value, so a document lists them the way a caller sends them.
+    pub fn fields_of(&mut self, owner: &str, ty: &Ty) -> Option<Vec<(String, Value, bool)>> {
+        let written = self.shape_of_written(owner, ty)?;
+        let held = match reference(&written) {
+            Some(name) => self.parts.get(&name)?.clone(),
+            None => written,
+        };
+        let props = held.get("properties")?.as_object()?;
+        let must: Vec<&str> = held
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        Some(props.iter().map(|(name, one)| (name.clone(), one.clone(), must.contains(&name.as_str()))).collect())
     }
 
     fn shape_of(&mut self, ty: &Ty, ctx: &Ctx<'_>, depth: usize) -> Value {
@@ -556,6 +639,17 @@ fn around(schema: Value, extra: Vec<(&str, Value)>) -> Value {
     out
 }
 
+/// The component a schema names, whether it points at it directly or wraps it in `allOf`.
+fn reference(schema: &Value) -> Option<String> {
+    let word = |value: &Value| {
+        value.as_str().map(|r| r.rsplit('/').next().unwrap_or("").to_string()).filter(|n| !n.is_empty())
+    };
+    if let Some(name) = schema.get("$ref").and_then(&word) {
+        return Some(name);
+    }
+    schema.get("allOf")?.as_array()?.iter().find_map(word)
+}
+
 /// `nullable` beside a type, which is how OpenAPI 3.0 says a value may be absent.
 fn nullable(mut schema: Value, may_be_null: bool) -> Value {
     if may_be_null && schema.get("$ref").is_none() {
@@ -827,7 +921,7 @@ fn declared_type(text: &str, format: Option<&str>, kotlin: bool) -> Option<Ty> {
 
 /// A value an annotation wrote as text, in the shape the schema says: `defaultValue = "10"` on an
 /// integer is the number 10, and `"true"` on a boolean is the flag.
-fn typed(text: &str, schema: &Value) -> Value {
+pub(crate) fn typed(text: &str, schema: &Value) -> Value {
     let one = text.trim();
     match schema.get("type").and_then(Value::as_str) {
         Some("integer") | Some("number") => match one.parse::<f64>() {
