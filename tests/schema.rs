@@ -471,6 +471,98 @@ fn a_companion_object_is_not_part_of_the_class_json() {
     );
 }
 
+/// A form whose fields say, in Bean Validation, what a request has to carry and how far it may go.
+const FORM: &str = "m/src/main/java/com/x/Form.java";
+
+fn checked_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            FORM,
+            "package com.x;\n\
+             import jakarta.validation.constraints.*;\n\
+             import java.util.List;\n\
+             public class Form {\n\
+                 @NotBlank(message = \"名称必填\")\n\
+                 private String title;\n\
+                 @Size(max = 8)\n\
+                 private String code;\n\
+                 @Size(min = 1, max = 8)\n\
+                 private List<String> items;\n\
+                 @Min(1) @Max(10)\n\
+                 private Integer speed;\n\
+                 @Positive\n\
+                 private Integer onMs;\n\
+                 @Pattern(regexp = \"STATIC|OFF\")\n\
+                 private String mode;\n\
+                 @Pattern(regexp = Form.ANY)\n\
+                 private String loose;\n\
+                 @Email\n\
+                 private String mail;\n\
+                 @NotNull\n\
+                 private Inner inner;\n\
+                 @Size(max = 3)\n\
+                 private Inner many;\n\
+             }\n",
+        ),
+        ("m/src/main/java/com/x/Inner.java", "package com.x;\npublic class Inner { private String a; }\n"),
+        (
+            "m/src/main/kotlin/com/x/Ask.kt",
+            "package com.x\n\
+             import jakarta.validation.constraints.*\n\
+             class Ask {\n\
+                 @get:Min(1)\n\
+                 @get:Max(10)\n\
+                 var speed: Int? = null\n\
+             }\n",
+        ),
+    ]
+}
+
+#[test]
+fn validation_marks_a_field_required_and_bounds_the_value_it_accepts() {
+    let (_, parts) = read_in(&checked_files(), "Form", "com.x.Form");
+    let form = &parts["Form"];
+    assert_eq!(form["required"], json!(["title", "inner"]), "only the `not null` marks say a request needs them");
+    assert_eq!(form["properties"]["code"], json!({ "type": "string", "maxLength": 8 }));
+    assert_eq!(
+        form["properties"]["items"],
+        json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 8 }),
+        "`@Size` counts the items of a collection and the characters of a text"
+    );
+    assert_eq!(
+        form["properties"]["speed"],
+        json!({ "type": "integer", "format": "int32", "minimum": 1, "maximum": 10 })
+    );
+    assert_eq!(
+        form["properties"]["onMs"],
+        json!({ "type": "integer", "format": "int32", "minimum": 0, "exclusiveMinimum": true }),
+        "3.0 spells an exclusive bound as a flag beside the number"
+    );
+    assert_eq!(form["properties"]["mode"]["pattern"], json!("STATIC|OFF"));
+    assert!(form["properties"]["loose"].get("pattern").is_none(), "a regexp written as a constant is a name");
+    assert_eq!(form["properties"]["mail"], json!({ "type": "string", "format": "email" }));
+}
+
+#[test]
+fn a_constraint_on_a_referenced_type_has_nowhere_to_go() {
+    let (_, parts) = read_in(&checked_files(), "Form", "com.x.Form");
+    assert_eq!(
+        parts["Form"]["properties"]["many"],
+        json!({ "$ref": "#/components/schemas/Inner" }),
+        "`@Size` says nothing about an object, so the reference stays alone"
+    );
+}
+
+#[test]
+fn a_kotlin_accessor_target_still_reaches_the_field() {
+    let (_, parts) = read_in(&checked_files(), "Ask", "com.x.Ask");
+    assert_eq!(
+        parts["Ask"]["properties"]["speed"],
+        json!({ "type": "integer", "format": "int32", "nullable": true, "minimum": 1, "maximum": 10 }),
+        "`@get:Min` is written on the getter and belongs to the property"
+    );
+}
+
 #[test]
 fn a_format_turns_a_number_into_text_and_a_pattern_into_a_date() {
     let (_, parts) = read_in(&jackson(None), "Dto", "com.x.Dto");

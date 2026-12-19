@@ -344,6 +344,7 @@ impl<'a, 'b> Registry<'a, 'b> {
         depth: usize,
     ) -> Option<(String, Value, bool)> {
         let said = Jackson::of(p);
+        let holds = Checked::of(p);
         let site = Site::new(&decl.file.path, decl.fqn, &p.name, &p.anns);
         let name =
             self.cfg.book.ask(Attr::FieldName, &site).or_else(|| said.name.clone()).unwrap_or_else(|| p.name.clone());
@@ -388,11 +389,18 @@ impl<'a, 'b> Registry<'a, 'b> {
         if let Some(one) = said.format.filter(|_| schema.get("type").and_then(Value::as_str) == Some("string")) {
             extra.push(("format", json!(one)));
         }
+        // What validation adds is where the source left a gap: a constraint the serializer already
+        // answered in its own words keeps those.
+        for (key, value) in holds.written(&schema) {
+            if !extra.iter().any(|pair| pair.0 == key) {
+                extra.push((key, value));
+            }
+        }
         let must = self
             .cfg
             .book
             .flag(Attr::FieldRequired, &site)
-            .unwrap_or(said.required || is_required(&ty, p, ctx.file.kotlin));
+            .unwrap_or(said.required || holds.required || is_required(&ty, p, ctx.file.kotlin));
         Some((name, around(schema, extra), must))
     }
 
@@ -596,6 +604,115 @@ fn constant(a: &Annotation, name: &str) -> Option<String> {
         AnnValue::Name(one) | AnnValue::Expr(one) => Some(one.rsplit('.').next().unwrap_or(one).to_uppercase()),
         other => Some(other.raw().to_uppercase()),
     }
+}
+
+/// What Bean Validation says about a value. Which keys that becomes depends on the shape it arrives
+/// as: a length is a string's, a count a collection's, a range a number's.
+#[derive(Default)]
+struct Checked {
+    required: bool,
+    small: Option<f64>,
+    large: Option<f64>,
+    /// A bound and whether the value itself satisfies it.
+    low: Option<(f64, bool)>,
+    high: Option<(f64, bool)>,
+    pattern: Option<String>,
+    email: bool,
+}
+
+impl Checked {
+    fn of(p: &PropDecl) -> Self {
+        let mut out = Self::default();
+        for a in p.anns.iter().chain(&p.getter_anns).chain(&p.setter_anns) {
+            out.read(a);
+        }
+        out
+    }
+
+    fn read(&mut self, a: &Annotation) {
+        // `javax.validation` and `jakarta.validation` spell the same constraints.
+        match a.simple() {
+            "NotNull" | "NotBlank" | "NotEmpty" => self.required = true,
+            "Size" | "Length" => {
+                self.small = number(a, "min").or(self.small);
+                self.large = number(a, "max").or(self.large);
+            }
+            "Min" | "DecimalMin" => self.low = number(a, "value").map(|v| (v, a.bool_arg("inclusive") != Some(false))),
+            "Max" | "DecimalMax" => {
+                self.high = number(a, "value").map(|v| (v, a.bool_arg("inclusive") != Some(false)));
+            }
+            "Positive" => self.low = Some((0.0, false)),
+            "PositiveOrZero" => self.low = Some((0.0, true)),
+            "Negative" => self.high = Some((0.0, false)),
+            "NegativeOrZero" => self.high = Some((0.0, true)),
+            // A `regexp` written as another class's constant is a name, not a pattern.
+            "Pattern" => self.pattern = a.str_arg("regexp").or_else(|| self.pattern.take()),
+            "Email" => self.email = true,
+            _ => {}
+        }
+    }
+
+    /// The keys for the shape at hand. 3.0 keeps draft-04's `exclusiveMinimum` as a flag beside the
+    /// number rather than as the number itself.
+    fn written(&self, schema: &Value) -> Vec<(&'static str, Value)> {
+        let mut out = Vec::new();
+        let count = |one: &Option<f64>| one.map(number_of);
+        match schema.get("type").and_then(Value::as_str) {
+            Some("string") => {
+                if let Some(one) = count(&self.small) {
+                    out.push(("minLength", one));
+                }
+                if let Some(one) = count(&self.large) {
+                    out.push(("maxLength", one));
+                }
+                if let Some(re) = self.pattern.as_deref() {
+                    out.push(("pattern", json!(re)));
+                }
+                if self.email && schema.get("format").is_none() {
+                    out.push(("format", json!("email")));
+                }
+            }
+            Some("array") => {
+                if let Some(one) = count(&self.small) {
+                    out.push(("minItems", one));
+                }
+                if let Some(one) = count(&self.large) {
+                    out.push(("maxItems", one));
+                }
+            }
+            Some("integer") | Some("number") => {
+                if let Some((v, both)) = self.low {
+                    out.push(("minimum", number_of(v)));
+                    if !both {
+                        out.push(("exclusiveMinimum", json!(true)));
+                    }
+                }
+                if let Some((v, both)) = self.high {
+                    out.push(("maximum", number_of(v)));
+                    if !both {
+                        out.push(("exclusiveMaximum", json!(true)));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+/// A bound as JSON: whole numbers keep no decimal point.
+fn number_of(v: f64) -> Value {
+    if v.fract() == 0.0 { json!(v as i64) } else { json!(v) }
+}
+
+/// A number an annotation wrote, however it spelled the literal.
+fn number(a: &Annotation, name: &str) -> Option<f64> {
+    let raw = match a.arg(name)? {
+        AnnValue::Num(one) | AnnValue::Str(one) | AnnValue::Name(one) => one.clone(),
+        other => other.raw(),
+    };
+    let text = raw.trim().trim_end_matches(['f', 'F', 'd', 'D', 'l', 'L']);
+    text.parse::<f64>().ok()
 }
 
 /// The date shape a written pattern describes: with a time in it, date-time; a day alone, date.

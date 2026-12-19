@@ -1,4 +1,5 @@
-//! Prints the routes a project on disk serves: `cargo run --example routes -- <dir>`.
+//! Prints the routes a project on disk serves: `cargo run --example routes -- <dir> [Model]`.
+//! Naming a model prints the JSON the document would file it as.
 //!
 //! The plugin's own scan runs inside the IDE; this reads the same files straight from the
 //! filesystem, so a scanner change can be checked against a real project without launching it.
@@ -66,7 +67,8 @@ fn main() {
         "{typed} routes carry a signature, {bodies} take a body or a part, {models} build an argument from request fields"
     );
     println!("{took:?} ({} parsing, {:?} rules and config)", parsed.as_millis(), took - parsed);
-    read_models(&Classes::new(&index), &mut cfg, &routes);
+    let want = std::env::args().nth(2);
+    read_models(&Classes::new(&index), &mut cfg, &routes, want.as_deref());
     for missing in routes.iter().flat_map(|r| &r.unresolved) {
         println!("unresolved: {missing}");
     }
@@ -79,7 +81,8 @@ fn main() {
 }
 
 /// What the endpoints would file as data models, and grouped, what the reader had to give up on.
-fn read_models(classes: &Classes<'_>, cfg: &mut Config, routes: &[Route]) {
+/// `want` names one model to print whole.
+fn read_models(classes: &Classes<'_>, cfg: &mut Config, routes: &[Route], want: Option<&str>) {
     let mut registry = Registry::new(classes, cfg);
     let mut read = 0usize;
     for route in routes {
@@ -96,7 +99,8 @@ fn read_models(classes: &Classes<'_>, cfg: &mut Config, routes: &[Route]) {
         }
     }
     let notes = std::mem::take(&mut registry.notes);
-    let filed = registry.parts().as_object().map(|parts| parts.len()).unwrap_or(0);
+    let parts = registry.parts();
+    let filed = parts.as_object().map(|held| held.len()).unwrap_or(0);
     println!("{filed} models behind the signatures of {read} endpoints, {} notes", notes.len());
     let mut reasons: HashMap<&str, (usize, String)> = HashMap::new();
     for note in &notes {
@@ -115,6 +119,12 @@ fn read_models(classes: &Classes<'_>, cfg: &mut Config, routes: &[Route]) {
     absent.dedup();
     if !absent.is_empty() {
         println!("{} distinct names had no source: {}", absent.len(), absent.join(", "));
+    }
+    if let Some(name) = want {
+        match parts.get(name) {
+            Some(one) => println!("{name}: {}", serde_json::to_string_pretty(one).unwrap_or_default()),
+            None => println!("{name}: no such model"),
+        }
     }
 }
 
