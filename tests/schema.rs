@@ -317,3 +317,250 @@ fn a_deep_chain_is_followed_and_then_cut_with_a_said_reason() {
     assert_eq!(far["description"].as_str().unwrap(), "User：类型链超过 10 层，未继续展开", "it names where it stopped");
     assert_eq!(parts, json!({}), "what the reader stopped following is not filed as a model");
 }
+
+/// A class whose every field carries a Jackson opinion, and the two accessors that carry one too.
+const DTO: &str = "m/src/main/java/com/x/Dto.java";
+
+fn jackson(rules: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+    let mut files = vec![
+        (
+            DTO,
+            "package com.x;\n\
+             import com.fasterxml.jackson.annotation.*;\n\
+             /**\n\
+              * 传输对象\n\
+              */\n\
+             @JsonIgnoreProperties({\"secret\"})\n\
+             public class Dto {\n\
+                 @JsonProperty(\"user_name\")\n\
+                 private String name;\n\
+                 @JsonProperty(value = \"age\", required = true)\n\
+                 private Integer years;\n\
+                 @JsonIgnore\n\
+                 private String token;\n\
+                 @JsonProperty(access = JsonProperty.Access.READ_ONLY)\n\
+                 private String shown;\n\
+                 @JsonPropertyDescription(\"编号\")\n\
+                 private String code;\n\
+                 @JsonFormat(shape = JsonFormat.Shape.STRING)\n\
+                 private Long big;\n\
+                 @JsonFormat(pattern = \"yyyy-MM-dd\")\n\
+                 private java.time.LocalDateTime day;\n\
+                 private String secret;\n\
+                 private String pass;\n\
+                 @JsonIgnore\n\
+                 public String getPass() { return pass; }\n\
+                 public void setPass(String pass) { this.pass = pass; }\n\
+                 private String note;\n\
+                 @JsonIgnore\n\
+                 public void setNote(String note) {}\n\
+                 public String getNote() { return note; }\n\
+             }\n",
+        ),
+        (
+            "m/src/main/java/com/x/Kind.java",
+            "package com.x;\n\
+             /**\n\
+              *  kinds\n\
+              */\n\
+             public enum Kind {\n\
+                 A(1), B(2);\n\
+                 private final int code;\n\
+                 Kind(int code) { this.code = code; }\n\
+                 @JsonValue\n\
+                 public int code() { return code; }\n\
+             }\n",
+        ),
+        (
+            "m/src/main/kotlin/com/x/Kt.kt",
+            "package com.x\n\
+             import com.fasterxml.jackson.annotation.*\n\
+             class Kt {\n\
+                 @get:JsonIgnore\n\
+                 var inOnly: String? = null\n\
+                 @set:JsonIgnore\n\
+                 var outOnly: String? = null\n\
+             }\n",
+        ),
+    ];
+    if let Some(text) = rules {
+        files.push(("m/.code2api.properties", text));
+    }
+    files
+}
+
+#[test]
+fn jackson_decides_a_field_is_out_renamed_or_must_arrive() {
+    let (_, parts) = read_in(&jackson(None), "Dto", "com.x.Dto");
+    let props = parts["Dto"]["properties"].as_object().unwrap();
+    assert_eq!(
+        props.keys().collect::<Vec<_>>(),
+        ["user_name", "age", "shown", "code", "big", "day", "pass", "note"],
+        "`@JsonIgnore` on the field is out, `@JsonIgnoreProperties` is out, the rest keeps the name Jackson writes"
+    );
+    assert_eq!(parts["Dto"]["required"], json!(["age"]), "`required = true` is the only mark the source gave");
+    assert_eq!(parts["Dto"]["description"], json!("传输对象"));
+    assert_eq!(props["code"]["description"], json!("编号"), "a description written for Jackson counts");
+    assert_eq!(props["shown"], json!({ "type": "string", "readOnly": true }));
+}
+
+#[test]
+fn hiding_one_accessor_leaves_the_field_on_the_other_side() {
+    let (_, parts) = read_in(&jackson(None), "Dto", "com.x.Dto");
+    assert_eq!(
+        parts["Dto"]["properties"]["pass"],
+        json!({ "type": "string", "writeOnly": true }),
+        "the getter is ignored, so the value only ever arrives"
+    );
+    assert_eq!(
+        parts["Dto"]["properties"]["note"],
+        json!({ "type": "string", "readOnly": true }),
+        "the setter is ignored, so the value only ever goes out"
+    );
+}
+
+#[test]
+fn kotlin_use_site_targets_reach_the_side_they_name() {
+    let (_, parts) = read_in(&jackson(None), "Kt", "com.x.Kt");
+    let props = parts["Kt"]["properties"].as_object().unwrap();
+    assert_eq!(props.keys().collect::<Vec<_>>(), ["inOnly", "outOnly"], "one side hidden is not the field hidden");
+    assert_eq!(props["inOnly"]["writeOnly"], json!(true));
+    assert_eq!(props["outOnly"]["readOnly"], json!(true));
+}
+
+#[test]
+fn a_private_kotlin_property_is_not_part_of_the_json() {
+    let files = vec![(
+        "m/src/main/kotlin/com/x/Hold.kt",
+        "package com.x\n\
+         import com.fasterxml.jackson.annotation.*\n\
+         class Hold(private val pattern: String = \"x\", val shown: String) {\n\
+             private val cache = HashMap<String, Int>()\n\
+             @JsonProperty(\"held\")\n\
+             private val held: Int = 1\n\
+             val label get() = shown\n\
+         }\n",
+    )];
+    let (_, parts) = read_in(&files, "Hold", "com.x.Hold");
+    let props = parts["Hold"]["properties"].as_object().unwrap();
+    assert_eq!(
+        props.keys().collect::<Vec<_>>(),
+        ["pattern", "shown", "held"],
+        "a private field nothing can read out is not in the JSON; one Jackson is named is"
+    );
+    assert_eq!(parts["Hold"]["required"], json!(["shown"]), "the constructor still takes the private value");
+}
+
+#[test]
+fn a_companion_object_is_not_part_of_the_class_json() {
+    let files = vec![(
+        "m/src/main/kotlin/com/x/Out.kt",
+        "package com.x\n\
+         class Out(val a: String) {\n\
+             companion object {\n\
+                 const val HEX = \"^[0-9]+$\"\n\
+                 val width: Int = 4\n\
+             }\n\
+         }\n",
+    )];
+    let (_, parts) = read_in(&files, "Out", "com.x.Out");
+    assert_eq!(
+        parts["Out"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["a"],
+        "a companion holds the class's statics, and a serializer writes none of them out"
+    );
+}
+
+#[test]
+fn a_format_turns_a_number_into_text_and_a_pattern_into_a_date() {
+    let (_, parts) = read_in(&jackson(None), "Dto", "com.x.Dto");
+    assert_eq!(
+        parts["Dto"]["properties"]["big"],
+        json!({ "type": "string" }),
+        "`shape = STRING` is what the JSON holds"
+    );
+    assert_eq!(
+        parts["Dto"]["properties"]["day"],
+        json!({ "type": "string", "format": "date" }),
+        "a pattern with no time in it is a day"
+    );
+}
+
+#[test]
+fn a_type_jackson_writes_as_one_value_is_that_value() {
+    let (one, parts) = read_in(&jackson(None), "Kind", "com.x.Dto");
+    assert_eq!(one, json!({ "type": "integer", "format": "int32" }), "the value method's own type is what arrives");
+    assert!(parts.get("Kind").is_none(), "the enum itself never reaches the document");
+}
+
+#[test]
+fn a_class_that_is_data_still_lists_the_names_it_allows() {
+    let files = vec![(
+        "m/src/main/java/com/x/State.java",
+        "package com.x;\n\
+         /**\n\
+          * 状态\n\
+          */\n\
+         public enum State {\n\
+             /**\n\
+              * 启用\n\
+              */\n\
+             ON,\n\
+             @JsonIgnore\n\
+             OFF,\n\
+             /**\n\
+              * @ignore 已废弃\n\
+              */\n\
+             OLD\n\
+         }\n",
+    )];
+    let (one, parts) = read_in(&files, "State", "com.x.State");
+    assert_eq!(one, json!({ "$ref": "#/components/schemas/State" }));
+    assert_eq!(parts["State"], json!({ "type": "string", "enum": ["ON"], "description": "状态" }));
+}
+
+#[test]
+fn the_rules_answer_for_what_jackson_left_out() {
+    let rules = "field.type = com.x.Dto.code:java.util.List<String>\n\
+                 field.readonly = com.x.Dto.day\n\
+                 field.required = com.x.Dto.note\n\
+                 class.alias = com.x.Dto:载荷\n";
+    let (_, parts) = read_in(&jackson(Some(rules)), "Dto", "com.x.Dto");
+    let dto = &parts["Dto"];
+    assert_eq!(
+        dto["properties"]["code"],
+        json!({ "type": "array", "items": { "type": "string" }, "description": "编号" }),
+        "the rule replaces the type; the Jackson description stays"
+    );
+    assert_eq!(dto["properties"]["day"]["readOnly"], json!(true));
+    assert_eq!(dto["required"], json!(["age", "note"]));
+    assert_eq!(dto["title"], json!("载荷"), "a name the key cannot hold is still the model's title");
+}
+
+#[test]
+fn a_rule_can_put_back_what_the_source_struck_out() {
+    let (_, parts) =
+        read_in(&jackson(Some("ignore.field = com.x.Dto.pass\nallow.field = com.x.Dto.token\n")), "Dto", "com.x.Dto");
+    let props = parts["Dto"]["properties"].as_object().unwrap();
+    assert!(!props.contains_key("pass"), "`ignore.field` reaches the accessor-written name too");
+    assert!(props.contains_key("token"), "`allow.field` outranks `@JsonIgnore`");
+}
+
+#[test]
+fn a_rule_can_say_what_a_type_arrives_as() {
+    let mut files = files();
+    files.push((
+        "m/.code2api.properties",
+        "class.type[com.x.Status]=java.lang.Integer\njson.rule.convert[java.lang.Long]=java.lang.String\n",
+    ));
+    let (state, parts) = read_in(&files, "User", "com.x.Doc");
+    assert_eq!(state, json!({ "$ref": "#/components/schemas/User" }));
+    assert_eq!(
+        parts["User"]["properties"]["id"],
+        json!({ "type": "string", "readOnly": true }),
+        "`json.rule.convert` replaces the type wherever it was written"
+    );
+    let (state, parts) = read_in(&files, "Status", "com.x.Doc");
+    assert_eq!(state, json!({ "type": "integer", "format": "int32" }), "`class.type` answers before the enum is read");
+    assert!(parts.get("Status").is_none());
+}

@@ -9,11 +9,15 @@
 //! Only what the source says is written down. A type the project does not declare is either a
 //! scalar, one of the containers, a paged result whose JSON the library itself fixes, or it stays an
 //! object with a note saying whose source was missing.
+//!
+//! What the serializer decides is read from the source: `@JsonIgnore` and its use-site targets,
+//! `@JsonProperty`, `@JsonFormat`, `@JsonValue`, and a class's own `@JsonIgnoreProperties`. The
+//! project's rules files decide what the annotations leave open, and outrank them where they overlap.
 
 use crate::config::{Attr, Site, What};
 use crate::lang::FileModel;
-use crate::lang::jvm::{ClassDecl, ClassKind, PropDecl};
-use crate::lang::typeexpr::{Ty, TyKind};
+use crate::lang::jvm::{AnnValue, Annotation, ClassDecl, ClassKind, PropDecl};
+use crate::lang::typeexpr::{Ty, TyKind, parse_type_str};
 use crate::resolve::{Classes, Config, Decl, Via};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,7 +38,12 @@ impl Goal {
     /// The short name this one would like: its own, then every argument's, so `R<User>` and
     /// `R<Order>` become two models rather than one lying about both.
     fn key(&self) -> String {
-        let mut out = self.fqn.rsplit('.').next().unwrap_or(&self.fqn).to_string();
+        self.key_as(self.fqn.rsplit('.').next().unwrap_or(&self.fqn))
+    }
+
+    /// The same, with a name the rules gave the class in place of its own.
+    fn key_as(&self, base: &str) -> String {
+        let mut out = base.to_string();
         out.push_str(&self.args.iter().map(Goal::key).collect::<Vec<_>>().join(""));
         out
     }
@@ -153,7 +162,22 @@ impl<'a, 'b> Registry<'a, 'b> {
         if r.via == Via::Unresolved {
             return Err(format!("{written}：项目里没有这个类型"));
         }
-        Ok(Goal { fqn: r.fqn, args, nullable: ty.nullable })
+        let fqn = r.fqn;
+        // A rule can say a type arrives as another one: `json.rule.convert[java.lang.Long]=java.lang.String`.
+        for attr in [Attr::Convert, Attr::ClassType] {
+            if let Some(to) = self.cfg.book.ask(attr, &Site::new(&ctx.file.path, &fqn, "", &[])) {
+                let written =
+                    parse_type_str(&to, ctx.file.kotlin).ok_or_else(|| format!("{fqn}：规则给的 {to} 读不出来"))?;
+                return self.goal(&written, ctx, depth + 1);
+            }
+        }
+        if let Some(decl) = self.classes.at(&fqn)
+            && let Some(one) = written_value(decl.class)
+        {
+            // A type Jackson writes as one value: `@JsonValue` says which, read where it was written.
+            return self.goal(one, &Ctx::at(&decl), depth + 1);
+        }
+        Ok(Goal { fqn, args, nullable: ty.nullable })
     }
 
     /// The schema for an answered type: a scalar, a container of one, or a reference to a model.
@@ -204,25 +228,59 @@ impl<'a, 'b> Registry<'a, 'b> {
             self.note(&format!("{}：{}，不是数据", goal.fqn, kind_word(decl.class.kind)));
             return None;
         }
-        let name = self.claim(goal);
+        let alias = self.cfg.book.ask(Attr::ClassAlias, &Site::new(&decl.file.path, &goal.fqn, "", &[]));
+        let named = alias.clone().filter(|name| component_safe(name));
+        let name = self.claim(goal, named.clone());
         if self.parts.contains_key(&name) {
             return Some(name);
         }
         self.parts.insert(name.clone(), json!({}));
-        let body =
-            if decl.class.kind == ClassKind::Enum { enum_body(decl.class) } else { self.fields(decl, goal, depth) };
+        let hidden = ignored_names(decl.class);
+        let mut body = if decl.class.kind == ClassKind::Enum {
+            self.enum_body(decl, &hidden)
+        } else {
+            self.fields(decl, goal, depth)
+        };
+        // A name the key cannot hold — Chinese, say — is still worth telling the reader.
+        if named.is_none()
+            && let Some(alias) = alias
+        {
+            body["title"] = json!(alias);
+        }
         self.parts.insert(name.clone(), body);
         Some(name)
     }
 
+    /// An enum as the names it allows; 3.0 has nowhere to put a constant's own comment.
+    fn enum_body(&mut self, decl: Decl<'b>, hidden: &[String]) -> Value {
+        let names: Vec<String> = decl
+            .class
+            .consts
+            .iter()
+            .filter(|c| {
+                let site = Site::new(&decl.file.path, decl.fqn, &c.name, &c.anns);
+                let code = c.doc.as_ref().is_some_and(|d| d.ignored())
+                    || c.anns.iter().any(|a| a.is("JsonIgnore"))
+                    || hidden.iter().any(|held| held == &c.name);
+                !self.cfg.book.is_ignored(What::Field, &site, code)
+            })
+            .map(|c| c.name.clone())
+            .collect();
+        let mut out = json!({ "type": "string", "enum": names });
+        if let Some(text) = described(&decl.class.describe()) {
+            out["description"] = json!(text);
+        }
+        out
+    }
+
     /// The component name for one use of a type: the short one while it is free, the qualified one
     /// after another package has taken it.
-    fn claim(&mut self, goal: &Goal) -> String {
+    fn claim(&mut self, goal: &Goal, named: Option<String>) -> String {
         let identity = goal.identity();
         if let Some(found) = self.named.get(&identity) {
             return found.clone();
         }
-        let mut name = goal.key();
+        let mut name = named.map_or_else(|| goal.key(), |base| goal.key_as(&base));
         if self.taken.contains(&name) {
             name = goal.qualified();
         }
@@ -253,8 +311,9 @@ impl<'a, 'b> Registry<'a, 'b> {
                 }
             }
             let ctx = Ctx { file: here.file, enclosing: here.fqn.to_string(), subs };
+            let hidden = ignored_names(here.class);
             for p in visible(here.class) {
-                let Some((name, schema, must)) = self.property(p, &ctx, *here, depth) else { continue };
+                let Some((name, schema, must)) = self.property(p, &ctx, *here, &hidden, depth) else { continue };
                 // A field redeclared by a subclass keeps one entry, and the subclass decides whether
                 // a request has to carry it.
                 props.insert(name.clone(), schema);
@@ -274,31 +333,67 @@ impl<'a, 'b> Registry<'a, 'b> {
         out
     }
 
-    /// One field: whether the rules leave it in, what it holds, and whether a request must carry it.
-    fn property(&mut self, p: &PropDecl, ctx: &Ctx<'_>, decl: Decl<'b>, depth: usize) -> Option<(String, Value, bool)> {
+    /// One field: what its annotations and the rules say it is, whether it stays in, and whether a
+    /// request has to carry it.
+    fn property(
+        &mut self,
+        p: &PropDecl,
+        ctx: &Ctx<'_>,
+        decl: Decl<'b>,
+        hidden: &[String],
+        depth: usize,
+    ) -> Option<(String, Value, bool)> {
+        let said = Jackson::of(p);
         let site = Site::new(&decl.file.path, decl.fqn, &p.name, &p.anns);
-        let name = self.cfg.book.ask(Attr::FieldName, &site).unwrap_or_else(|| p.name.clone());
+        let name =
+            self.cfg.book.ask(Attr::FieldName, &site).or_else(|| said.name.clone()).unwrap_or_else(|| p.name.clone());
         let site = Site::new(&decl.file.path, decl.fqn, &name, &p.anns);
-        if self.cfg.book.is_ignored(What::Field, &site, p.is_ignored()) {
+        let code = p.is_ignored() || said.drop || hidden.iter().any(|held| held == &name);
+        if self.cfg.book.is_ignored(What::Field, &site, code) {
             return None;
         }
-        let Some(ty) = p.ty.clone() else {
+        // A Kotlin property written `private` has no accessor the serializer can reach either — its
+        // JSON is absent, unlike a Java field whose getters a plugin generates. A constructor takes it
+        // regardless, and naming it in an annotation is how the source brings the rest back.
+        if ctx.file.kotlin && !p.constructor && said.name.is_none() && p.mods.iter().any(|m| m == "private") {
+            return None;
+        }
+        // What the field holds: the rule first, then `@JsonFormat(shape = STRING)`, then the source.
+        let ty = self
+            .cfg
+            .book
+            .ask(Attr::FieldType, &site)
+            .and_then(|text| parse_type_str(&text, ctx.file.kotlin))
+            .or_else(|| said.as_string.then(|| as_text(p)))
+            .or_else(|| p.ty.clone());
+        let Some(ty) = ty else {
             // Kotlin inferred it: `val label get() = …` has no written type to read.
             self.note(&format!("{}#{}：类型是推断出来的，未展开", decl.fqn, p.name));
             return None;
         };
         let mut extra: Vec<(&str, Value)> = Vec::new();
-        if let Some(text) = described(&p.describe()) {
+        let text = said.description.or_else(|| described(&p.describe()).map(str::to_string));
+        if let Some(text) = text {
             extra.push(("description", json!(text)));
         }
-        // Read-only is what a request cannot carry: something reads the value out, and nothing in the
-        // class writes it back — no setter, and not a field the constructor takes. A Kotlin `val` in a
-        // primary constructor is written by that constructor, so it stays writable.
-        if (p.getter || p.readonly) && !p.setter && !p.constructor {
+        // A field nothing can write in is read-only; one `@get:JsonIgnore` hides is write-only.
+        let readonly = self.cfg.book.flag(Attr::FieldReadonly, &site).unwrap_or(said.read_only);
+        if !said.write_only && (readonly || (p.getter || p.readonly) && !p.setter && !p.constructor) {
             extra.push(("readOnly", json!(true)));
         }
+        if said.write_only {
+            extra.push(("writeOnly", json!(true)));
+        }
         let schema = self.shape_of(&ty, ctx, depth);
-        Some((name, around(schema, extra), is_required(p, ctx.file.kotlin)))
+        if let Some(one) = said.format.filter(|_| schema.get("type").and_then(Value::as_str) == Some("string")) {
+            extra.push(("format", json!(one)));
+        }
+        let must = self
+            .cfg
+            .book
+            .flag(Attr::FieldRequired, &site)
+            .unwrap_or(said.required || is_required(&ty, p, ctx.file.kotlin));
+        Some((name, around(schema, extra), must))
     }
 
     /// Library types whose JSON the library fixes and no project file declares.
@@ -359,10 +454,11 @@ impl<'a, 'b> Registry<'a, 'b> {
 }
 
 /// Whether a request has to carry the field. Kotlin says it in the type; a Java field does not,
-/// unless it only arrives through a constructor.
-fn is_required(p: &PropDecl, kotlin: bool) -> bool {
+/// unless it only arrives through a constructor. A rule or `@JsonFormat` that rewrote the type
+/// keeps the mark the source gave.
+fn is_required(ty: &Ty, p: &PropDecl, kotlin: bool) -> bool {
     let defaulted = p.initializer.as_deref().is_some_and(|v| !v.trim().is_empty());
-    !defaulted && (kotlin && !p.ty.as_ref().is_some_and(|t| t.nullable) || !kotlin && p.constructor)
+    !defaulted && (kotlin && !ty.nullable || !kotlin && p.constructor)
 }
 
 /// Instance fields, and not the ones a serializer is told to skip.
@@ -398,14 +494,121 @@ fn nullable(mut schema: Value, may_be_null: bool) -> Value {
     schema
 }
 
-/// An enum as the names it allows; 3.0 has nowhere to put a constant's own comment.
-fn enum_body(class: &ClassDecl) -> Value {
-    let names: Vec<&str> = class.consts.iter().map(|c| c.name.as_str()).collect();
-    let mut out = json!({ "type": "string", "enum": names });
-    if let Some(text) = described(&class.describe()) {
-        out["description"] = json!(text);
-    }
+/// The names a class strikes out for Jackson: `@JsonIgnoreProperties({"password"})`.
+fn ignored_names(class: &ClassDecl) -> Vec<String> {
+    class.anns.iter().filter(|a| a.is("JsonIgnoreProperties")).flat_map(|a| a.list_arg("value")).collect()
+}
+
+/// A type Jackson writes as one value: the return type of its `@JsonValue` method.
+fn written_value(class: &ClassDecl) -> Option<&Ty> {
+    class.fns().find(|f| f.anns.iter().any(|a| a.is("JsonValue"))).and_then(|f| f.ret.as_ref())
+}
+
+/// Whether a name can be an OpenAPI component key: 3.0 allows letters, digits, and `.` `-` `_`.
+fn component_safe(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The text a number arrives as when Jackson was told to write it that way.
+fn as_text(p: &PropDecl) -> Ty {
+    let mut out = Ty::name("java.lang.String");
+    out.nullable = p.ty.as_ref().is_some_and(|t| t.nullable);
     out
+}
+
+/// What the source says about one property, read where the annotation was written.
+#[derive(Default)]
+struct Jackson {
+    name: Option<String>,
+    description: Option<String>,
+    /// Absent from the JSON either way: `@JsonIgnore` on the field.
+    drop: bool,
+    /// The request cannot carry it; only a response has it.
+    read_only: bool,
+    /// The response never shows it; only a request has it.
+    write_only: bool,
+    required: bool,
+    as_string: bool,
+    /// A date written to a pattern: the shape stays text, and the pattern says which of the two.
+    format: Option<&'static str>,
+}
+
+/// Which side of a property an annotation reached: reading it out, writing it in, or both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Read,
+    Write,
+    Both,
+}
+
+impl Jackson {
+    fn of(p: &PropDecl) -> Self {
+        let mut out = Self::default();
+        for a in &p.anns {
+            let side = match a.target.as_deref() {
+                Some("get") => Side::Read,
+                Some("set") => Side::Write,
+                _ => Side::Both,
+            };
+            out.read(a, side);
+        }
+        for a in &p.getter_anns {
+            out.read(a, Side::Read);
+        }
+        for a in &p.setter_anns {
+            out.read(a, Side::Write);
+        }
+        out
+    }
+
+    fn read(&mut self, a: &Annotation, side: Side) {
+        match a.simple() {
+            // Hiding one accessor leaves the other: the field arrives, or is sent, but not both.
+            // `@JsonIgnore(false)` says the opposite of the annotation's name.
+            "JsonIgnore" if a.bool_arg("value") != Some(false) => match side {
+                Side::Read => self.write_only = true,
+                Side::Write => self.read_only = true,
+                Side::Both => self.drop = true,
+            },
+            "JsonProperty" => {
+                self.name = a.str_arg("value").or_else(|| a.str_arg("name")).or(self.name.take());
+                self.required |= a.bool_arg("required").unwrap_or(false);
+                match constant(a, "access").as_deref() {
+                    Some("READ_ONLY") => self.read_only = true,
+                    Some("WRITE_ONLY") => self.write_only = true,
+                    _ => {}
+                }
+            }
+            "JsonSetter" => self.name = self.name.take().or_else(|| a.str_arg("value")),
+            "JsonPropertyDescription" => self.description = a.str_arg("value").or_else(|| self.description.take()),
+            "JsonFormat" => {
+                self.as_string |= constant(a, "shape").as_deref() == Some("STRING");
+                self.format = a.str_arg("pattern").as_deref().and_then(pattern_format).or(self.format);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An annotation value written as a constant: `Access.READ_ONLY` and `READ_ONLY` both say the same.
+fn constant(a: &Annotation, name: &str) -> Option<String> {
+    match a.arg(name)? {
+        AnnValue::Name(one) | AnnValue::Expr(one) => Some(one.rsplit('.').next().unwrap_or(one).to_uppercase()),
+        other => Some(other.raw().to_uppercase()),
+    }
+}
+
+/// The date shape a written pattern describes: with a time in it, date-time; a day alone, date.
+fn pattern_format(pattern: &str) -> Option<&'static str> {
+    let letters = pattern.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>();
+    if letters.is_empty() {
+        return None;
+    }
+    Some(if letters.contains('H') || letters.contains('h') || letters.contains('m') || letters.contains('s') {
+        "date-time"
+    } else {
+        "date"
+    })
 }
 
 /// The text of a doc comment, when it said anything.
