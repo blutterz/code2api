@@ -57,6 +57,10 @@ pub fn members(ctx: &Ctx<'_>, from: usize, to: usize, _parent: &str, issues: &mu
         while kind(ts, k) == Some(Kind::Ident)
             && (is_modifier(text(ts, k)) || matches!(text(ts, k), "data" | "value" | "sealed" | "inner"))
         {
+            // `companion object` is one declaration, not `object` carrying a modifier.
+            if text(ts, k) == "companion" && text(ts, k + 1) == "object" {
+                break;
+            }
             mods.push(text(ts, k).to_string());
             k += 1;
         }
@@ -82,7 +86,10 @@ pub fn members(ctx: &Ctx<'_>, from: usize, to: usize, _parent: &str, issues: &mu
                 if let Some(d) = companion(ctx, next, to, lead, issues) {
                     out.push(d);
                 }
-                i = next.max(k + 1);
+                // The object's own braces are where the declaration ends: reading on from `object`
+                // would parse its body a second time, as members of whatever holds it.
+                let open = first_at_depth0(ts, next, to, &["{"]);
+                i = open.map(|o| matching(ts, o) + 1).unwrap_or(next + 1);
             }
             "init" | "constructor" => {
                 let open = first_at_depth0(ts, k, to, &["{"]);

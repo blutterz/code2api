@@ -264,14 +264,29 @@ pub fn args(ts: &[Tok<'_>], from: usize, to: usize, kotlin: bool) -> Vec<Arg> {
     split_commas(ts, from, to).into_iter().filter(|(a, b)| b > a).map(|(a, b)| one_arg(ts, a, b, kotlin)).collect()
 }
 
+/// What may stand in front of a parameter: Java's `final`, Kotlin's binding and call-by-name
+/// markers, and the visibility a constructor property carries.
+const PARAM_MODS: &[&str] = &[
+    "val",
+    "var",
+    "final",
+    "in",
+    "out",
+    "crossinline",
+    "noinline",
+    "vararg",
+    "private",
+    "public",
+    "protected",
+    "internal",
+];
+
 /// One parameter, record component or constructor property.
 pub fn one_arg(ts: &[Tok<'_>], from: usize, to: usize, kotlin: bool) -> Arg {
     let (anns, mut i) = annotations(ts, from);
     let mut binding = None;
     let mut vararg = false;
-    while kind(ts, i) == Some(Kind::Ident)
-        && matches!(text(ts, i), "val" | "var" | "final" | "in" | "out" | "crossinline" | "noinline" | "vararg")
-    {
+    while kind(ts, i) == Some(Kind::Ident) && PARAM_MODS.iter().any(|one| one == &text(ts, i)) {
         match text(ts, i) {
             "val" | "var" => binding = Some(text(ts, i).to_string()),
             "vararg" => vararg = true,

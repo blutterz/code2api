@@ -288,3 +288,45 @@ fn kotlin_nested_block_comments() {
     assert!(l.issues.is_empty(), "/* /* */ */ closes at the outer star-slash");
     assert!(l.ts.iter().any(|t| t.text == "f"));
 }
+
+/// The reported Kotlin failure: a constructor property written with a visibility modifier.
+#[test]
+fn kotlin_constructor_properties_carry_a_modifier() {
+    let src = "class Hold(private val pattern: String = \"x\", @set:Internal var code: Int, internal val note: String? = null)\n";
+    let c = class(src, true);
+    assert_eq!(c.props().count(), 3, "a modifier in front of `val` is still one property");
+    let pattern = prop(&c, "pattern");
+    assert!(pattern.constructor);
+    assert_eq!(pattern.ty.as_ref().unwrap().display(), "String");
+    assert_eq!(pattern.initializer.as_deref(), Some("\"x\""));
+    assert!(pattern.readonly, "`val` cannot be written back");
+    assert_eq!(prop(&c, "code").ty.as_ref().unwrap().display(), "Int");
+    assert!(prop(&c, "code").setter, "`var` stays writable");
+    assert_eq!(prop(&c, "note").ty.as_ref().unwrap().display(), "String?");
+}
+
+/// The reported Kotlin failure: a companion object read as part of the class that holds it.
+#[test]
+fn kotlin_companion_object_holds_its_own_members() {
+    let src = "class Out(val a: String) {\n\
+                   /**\n\
+                    * 颜色形状\n\
+                    */\n\
+                   companion object {\n\
+                       const val HEX = \"^[0-9]+$\"\n\
+                       val width = 4\n\
+                       fun of(a: String) = Out(a)\n\
+                   }\n\
+               }\n";
+    let c = class(src, true);
+    assert_eq!(
+        c.props().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["a"],
+        "the companion's constants are not the class's JSON fields"
+    );
+    assert_eq!(c.nested.len(), 1);
+    let companion = &c.nested[0];
+    assert_eq!(companion.name, "Companion");
+    assert_eq!(companion.props().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["HEX", "width"]);
+    assert!(companion.fns().any(|f| f.name == "of"), "and its functions stay with it");
+}
