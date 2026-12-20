@@ -20,8 +20,11 @@ fn send(routes: &[Route], title: &str) -> Result<String, Error> {
 }
 
 fn send_at(scope: &str, routes: &[Route], title: &str) -> Result<String, Error> {
-    upload(scope, routes, title, &mut |list, under| {
-        let (doc, skipped) = document(list, title, under);
+    upload(scope, routes, title, &mut |list, under, models| {
+        let (mut doc, skipped) = document(list, title, under);
+        // The models' own folder is written by `openapi`; here it is only said back, so a test can
+        // see which answer the upload handed to the document builder.
+        doc["info"]["x-test-models-under"] = json!(models);
         Built { doc, skipped, notes: Vec::new() }
     })
 }
@@ -645,7 +648,119 @@ fn the_directories_an_import_makes_are_counted_with_the_rest() {
     });
     assert_eq!(
         send(&routes(), "shop").unwrap(),
-        "接口 新增 3、更新 0、跳过 0；数据模型 新增 1、更新 0、跳过 0；新建目录 2 个"
+        "接口 新增 3、更新 0、跳过 0；数据模型 新增 1、更新 0、跳过 0；新建接口目录 2 个"
+    );
+}
+
+/// [`listing`] with a model tree of its own: whether the 数据模型目录 question is worth asking
+/// depends on how many folders that tree has, and the shipped one always has two.
+fn with_model_tree(mock: &MockHost, models: &str, response: HttpResponse) {
+    let owned = models.to_string();
+    let bodies = [
+        ("/api/v1/user-projects", LIST.to_string()),
+        ("/api/v1/api-detail-folders", ENDPOINTS.to_string()),
+        ("/api-schema-folders", owned),
+        ("/modules", ONE_MODULE.to_string()),
+        ("/sprint-branches", MAIN_ONLY.to_string()),
+    ];
+    mock.on_fetch(move |request| {
+        for (part, body) in &bodies {
+            if request.url.contains(part) {
+                return Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() });
+            }
+        }
+        Ok(response.clone())
+    });
+}
+
+/// 数据模型目录 is asked even where there is only one to pick: a project's models have nowhere agreed
+/// to be filed until someone says so, and taking the only row would file them silently. Answered with
+/// the root, the import names no folder and the document stamps none.
+#[test]
+fn the_only_model_folder_is_still_a_question_and_the_root_is_its_default() {
+    let mock = answered(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["7001"]), Some(&["root"]), Some(GO)]);
+    with_model_tree(&mock, r#"{"data":[{"id":2185441,"name":"宠物店"}]}"#, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&mock).pop().unwrap();
+    assert_eq!(options(&sent).get("targetSchemaFolderId"), None, "the root is the absence of a folder");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!(""), "and the models are filed under nothing");
+    assert!(
+        mock.storage()[&targets(SCOPE)].contains("\"schema\":null,\"modelsFolder\":\"\""),
+        "remembered as the root, so the next upload of this module asks nothing: {:?}",
+        mock.storage()[&targets(SCOPE)]
+    );
+}
+
+#[test]
+fn the_model_folder_answered_from_the_list_is_the_folder_the_import_names() {
+    let mock = answered(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["7001"]), Some(&["2185441"]), Some(GO)]);
+    with_model_tree(&mock, r#"{"data":[{"id":2185441,"name":"宠物店"}]}"#, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&mock).pop().unwrap();
+    assert_eq!(options(&sent)["targetSchemaFolderId"], json!(2185441));
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!(""), "an existing folder needs no path beside it");
+}
+
+/// A new model directory is expressible: the parent goes to the import as an id, the new layer goes
+/// into the document as the folder every model names.
+#[test]
+fn a_new_model_directory_is_built_under_the_parent_picked() {
+    let mock = answered(&[
+        Some(PROJECT),
+        Some(MERGE),
+        Some(MERGE),
+        Some(&["7001"]),
+        Some(&["new"]),
+        Some(&["控制器模型"]),
+        Some(&["2185442"]),
+        Some(GO),
+    ]);
+    listing(&mock, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&mock).pop().unwrap();
+    assert_eq!(options(&sent)["targetSchemaFolderId"], json!(2185442), "建在「后端」下");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("控制器模型"), "the new layer only");
+}
+
+/// A settings row may pin the models' folder instead of being asked: a name the tree has is an id,
+/// one it does not is a directory this upload builds under the models' root.
+#[test]
+fn a_row_naming_a_model_folder_the_tree_lacks_builds_it_without_asking() {
+    let rows = r#"[{"enabled":true,"module":"core","folder":"后端/erp","schemaFolder":"新模型"}]"#;
+    let mock = configured(&ASKS, &[("modules", rows)]);
+    listing(&mock, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&mock).pop().unwrap();
+    assert_eq!(options(&sent)["targetEndpointFolderId"], json!(7002), "the interface cell resolved to its id");
+    assert_eq!(options(&sent).get("targetSchemaFolderId"), None, "the model cell named nothing that exists");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("新模型"));
+}
+
+/// A model folder under a path the tree does have is still an id, so the document names no layer.
+#[test]
+fn a_row_naming_a_model_folder_by_its_path_sends_that_id() {
+    let rows = r#"[{"enabled":true,"module":"core","folder":"后端/erp","schemaFolder":"后端/公共"}]"#;
+    let mock = configured(&ASKS, &[("modules", rows)]);
+    listing(&mock, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&mock).pop().unwrap();
+    assert_eq!(options(&sent)["targetSchemaFolderId"], json!(2185443));
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!(""));
+}
+
+/// Both kinds of directory can come out of one import, and the counts are said apart: a person
+/// reading 「新建目录 2 个」 cannot tell which tree grew.
+#[test]
+fn a_run_that_makes_both_kinds_of_directory_names_them_apart() {
+    let mock = answered(&ASKS);
+    replies_with(&mock, HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: br#"{"data":{"counters":{"endpointCreated":3,"endpointUpdated":0,"endpointIgnored":0,"endpointFailed":0,"schemaCreated":1,"schemaUpdated":0,"schemaIgnored":0,"schemaFailed":0,"endpointFolderCreated":2,"endpointFolderUpdated":0,"endpointFolderFailed":0,"endpointFolderIgnored":0,"schemaFolderCreated":1,"schemaFolderUpdated":0,"schemaFolderFailed":0,"schemaFolderIgnored":0}}}"#.to_vec(),
+    });
+    assert_eq!(
+        send(&routes(), "shop").unwrap(),
+        "接口 新增 3、更新 0、跳过 0；数据模型 新增 1、更新 0、跳过 0；新建接口目录 2 个、数据模型目录 1 个"
     );
 }
 

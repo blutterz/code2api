@@ -64,7 +64,9 @@ impl Plugin for Code2Api {
                 let scope = host.scope().to_string();
                 // The document is built inside the upload, after the settings' folder is known, from
                 // the project this scan already parsed.
-                apifox::upload(&scope, &routes, &name, &mut |list, under| report.document(list, &name, under))?
+                apifox::upload(&scope, &routes, &name, &mut |list, under, models| {
+                    report.document(list, &name, under, models)
+                })?
             }
             // The three settings-page buttons: which Apifox project, whether the token works, and
             // dropping the answers this project remembered.

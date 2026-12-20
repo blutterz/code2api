@@ -74,7 +74,7 @@ fn main() {
     // project's shapes can be read without the IDE and without reaching the network.
     if let Some(part) = want.clone().and_then(|w| w.strip_prefix("--doc=").map(str::to_string)) {
         let chosen: Vec<Route> = routes.iter().filter(|r| r.file.contains(&part)).cloned().collect();
-        let built = code2api::openapi::with_models(&chosen, "example", "", &Classes::new(&index), &mut cfg);
+        let built = code2api::openapi::with_models(&chosen, "example", "", "", &Classes::new(&index), &mut cfg);
         let text = serde_json::to_string_pretty(&built.doc).unwrap();
         let out = PathBuf::from(format!("doc-{}.json", part.replace(['/', '.'], "_")));
         std::fs::write(&out, &text).unwrap();

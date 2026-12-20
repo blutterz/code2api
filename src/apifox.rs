@@ -63,7 +63,11 @@ impl Outcome {
         }
         let folders = self.folders_created + self.model_folders_created;
         if folders > 0 {
-            out.push_str(&format!("；新建目录 {folders} 个"));
+            out.push_str(&match (self.folders_created, self.model_folders_created) {
+                (0, models) => format!("；新建数据模型目录 {models} 个"),
+                (endpoints, 0) => format!("；新建接口目录 {endpoints} 个"),
+                (endpoints, models) => format!("；新建接口目录 {endpoints} 个、数据模型目录 {models} 个"),
+            });
         }
         if self.failed > 0 {
             out.push_str(&format!("；{} 个接口失败", self.failed));
@@ -213,14 +217,14 @@ fn batch_label(scope: &str, target: &Target, modules: &BTreeSet<&str>) -> String
 }
 
 /// Uploads `routes` as one import per Apifox target, asking the questions the settings left open, and
-/// answers the line to show when it finished. `build` turns the routes and the folder into the
+/// answers the line to show when it finished. `build` turns the routes and the two folders into the
 /// document: the caller owns the parsed project, this module only sends what it is handed.
 /// `scope` is the opened project's root, which is what a remembered answer belongs to.
 pub fn upload(
     scope: &str,
     routes: &[Route],
     title: &str,
-    build: &mut dyn FnMut(&[Route], &str) -> Built,
+    build: &mut dyn FnMut(&[Route], &str, &str) -> Built,
 ) -> Result<String, Error> {
     if routes.is_empty() {
         return Ok("这个范围内没有扫描到接口。".to_string());
@@ -244,7 +248,7 @@ pub fn upload(
         .into_iter()
         .map(|(target, list)| {
             let modules = list.iter().map(|r| r.module.as_str()).collect::<BTreeSet<_>>();
-            let built = build(&list, &target.place.folder);
+            let built = build(&list, &target.place.folder, &target.place.models_folder);
             Batch { label: batch_label(scope, &target, &modules), routes: list.len(), target, built }
         })
         .collect();
@@ -565,16 +569,28 @@ impl Settings {
                 }
             }
         }
+        // 数据模型导入到 has no project-wide default beside it: a row either names a model folder or
+        // leaves the question to the upload. The same two answers as the interfaces above.
+        if let Some(cell) = row.map(|row| row.schema_folder.trim().trim_matches('/')).filter(|cell| !cell.is_empty()) {
+            match lists.resolve(cell, Which::Schema) {
+                Some((id, named)) => {
+                    place.schema = Some(id);
+                    place.named.schema = named;
+                    place.models_folder = String::new();
+                }
+                None => {
+                    place.schema = None;
+                    place.models_folder = cell.to_string();
+                    place.named.schema = cell.to_string();
+                }
+            }
+        }
         if let Some(row) = row {
-            for (cell, which) in
-                [(&row.schema_folder, Which::Schema), (&row.apifox_module, Which::Module), (&row.branch, Which::Branch)]
-            {
+            for (cell, which) in [(&row.apifox_module, Which::Module), (&row.branch, Which::Branch)] {
                 let Some((id, named)) = lists.resolve(cell, which) else { continue };
                 match which {
-                    Which::Schema => place.schema = Some(id),
                     Which::Module => place.module = Some(id),
-                    Which::Branch => place.branch = Some(id),
-                    Which::Endpoint => place.endpoint = Some(id),
+                    _ => place.branch = Some(id),
                 }
                 place.named.set(which, named);
             }
@@ -646,8 +662,7 @@ impl Settings {
         let mut asked = format!("把 {title} 的 {count} 个接口上传到 Apifox？");
         for batch in batches {
             let place = &batch.target.place;
-            let mut where_ =
-                format!("接口目录 {}、数据模型 {}", place.said(Which::Endpoint), place.said(Which::Schema));
+            let mut where_ = format!("接口目录 {}、数据模型 {}", place.said(Which::Endpoint), place.models_said());
             if place.module.is_some() && !place.named.module.is_empty() {
                 where_.push_str(&format!("、模块 {}", place.said(Which::Module)));
             }
@@ -949,9 +964,11 @@ struct Placement {
     folder: String,
     /// 接口目录: `targetEndpointFolderId`. `None` is the project's root.
     endpoint: Option<u64>,
-    /// 数据模型导入到: `targetSchemaFolderId`. A model has no folder name in the document, so an id is
-    /// the only way one goes anywhere.
+    /// 数据模型导入到: `targetSchemaFolderId`. `None` is the data models' root.
     schema: Option<u64>,
+    /// The folder the models of this batch are named in the document, beside `schema`: the same
+    /// relationship `folder` has to `endpoint`. Empty when `schema` names a folder that exists.
+    models_folder: String,
     /// The Apifox 模块 the batch belongs to: `moduleId`. `None` is the project's default module.
     module: Option<u64>,
     /// 分支: `targetBranchId`. `None` is the main branch.
@@ -1011,6 +1028,19 @@ impl Placement {
             Which::Schema => self.schema,
             Which::Module => self.module,
             Which::Branch => self.branch,
+        }
+    }
+
+    /// Where this batch's data models are filed: a folder off Apifox's list, the models' root, or a
+    /// directory the import is about to build. The last is worth saying apart, since a folder that is
+    /// not in Apifox yet is the one thing a person cannot check against their own project.
+    fn models_said(&self) -> String {
+        if self.models_folder.is_empty() {
+            return self.said(Which::Schema);
+        }
+        match self.schema {
+            Some(id) => format!("新建「{}」（在 #{id} 下）", self.models_folder),
+            None => format!("新建「{}」（数据模型根目录下）", self.models_folder),
         }
     }
 }
@@ -1164,8 +1194,10 @@ impl<'a> Lists<'a> {
     }
 
     /// Where a module nobody has placed goes: its 模块, its 接口目录, its 数据模型目录 and its 分支,
-    /// each out of Apifox's own lists. A list with one row answers itself; a list with none leaves the
-    /// project's root, which the go-ahead says out loud. `Ok(None)` is a dismissed question.
+    /// each out of Apifox's own lists. A directory with nothing in it answers itself with the project's
+    /// root, which the go-ahead says out loud; one with a folder to choose is asked, so a batch never
+    /// lands in a directory nobody agreed to. A folder the settings row already pins is not asked
+    /// again. `Ok(None)` is a dismissed question.
     fn pick(&mut self, module: &str, from: &Placement) -> Result<Option<Placement>, Error> {
         let mut place = from.clone();
         place.project = self.project.clone();
@@ -1183,26 +1215,24 @@ impl<'a> Lists<'a> {
             place.named.module = one.name.clone();
         }
         let endpoints = self.tried_endpoints();
-        let (id, named, under) = match self.pick_folder(&format!("{asked}哪个接口目录"), &endpoints, true)? {
+        let (id, named, under) = match self.pick_folder(&format!("{asked}哪个接口目录"), Which::Endpoint, &endpoints)?
+        {
             Some(picked) => picked,
             None => return Ok(None),
         };
         place.endpoint = id;
         place.named.endpoint = named;
         place.folder = under;
-        let schemas = self.tried_schemas();
-        if schemas.is_empty() {
-            place.schema = None;
-        } else if schemas.len() == 1 {
-            place.schema = schemas.first().map(|folder| folder.id);
-            place.named.schema = schemas.first().map(|folder| folder.path.clone()).unwrap_or_default();
-        } else {
-            let (id, named, _) = match self.pick_folder("数据模型传到哪个目录", &schemas, false)? {
+        if from.schema.is_none() && from.models_folder.is_empty() {
+            let schemas = self.tried_schemas();
+            let (id, named, under) = match self.pick_folder("数据模型传到哪个目录", Which::Schema, &schemas)?
+            {
                 Some(picked) => picked,
                 None => return Ok(None),
             };
             place.schema = id;
             place.named.schema = named;
+            place.models_folder = under;
         }
         let branches = self.tried_branches();
         if branches.len() > 1 {
@@ -1223,27 +1253,45 @@ impl<'a> Lists<'a> {
 
     /// A directory question: the tree in a pick, with the project's root among it and — where a new
     /// directory is the answer people usually want — a new one above it. `Ok(None)` is dismissed.
-    fn pick_folder(&self, title: &str, rows: &[Folder], fresh: bool) -> Result<Option<Picked>, Error> {
+    /// 接口目录 and 数据模型目录, out of one shape: the root, a new layer, and the folders the list
+    /// has. The interface question leads with 新建, which is what a module's first upload wants; the
+    /// model one leads with the root, since a project's models have nowhere agreed to be filed until
+    /// someone says so. `Ok(None)` is dismissed.
+    fn pick_folder(&self, title: &str, which: Which, rows: &[Folder]) -> Result<Option<Picked>, Error> {
         // Nothing to choose from says the tree could not be read, or the project has no folders yet.
         // Either way the root is the only answer, and a question with one answer is noise: the
         // go-ahead says where the batch lands instead.
         if rows.is_empty() {
             return Ok(Some((None, String::new(), String::new())));
         }
-        let mut items: Vec<PickItem> = Vec::new();
-        if fresh {
-            items.push(
-                PickItem::new(FRESH, "新建一层目录").description("控制器各建一层，新目录建在下一个问题选定的目录下"),
-            );
-        }
-        items.push(PickItem::new(ROOT, "（项目根目录）").description("不再分目录，接口和模型直接落在根下"));
+        let models = matches!(which, Which::Schema);
+        let fresh = PickItem::new(FRESH, "新建一层目录").description(if models {
+            "这批数据模型都放进去，新目录建在下一个问题选定的目录下"
+        } else {
+            "控制器各建一层，新目录建在下一个问题选定的目录下"
+        });
+        let root =
+            PickItem::new(ROOT, if models { "（数据模型根目录）" } else { "（项目根目录）" }).description(if models {
+                "默认：模型不再分目录"
+            } else {
+                "不再分目录，接口直接落在根下"
+            });
+        let mut items: Vec<PickItem> = if models { vec![root, fresh] } else { vec![fresh, root] };
         items.extend(rows.iter().map(Folder::item));
         let Some(chosen) = host::pick(title, &items)? else { return Ok(None) };
         if chosen == ROOT {
             return Ok(Some((None, String::new(), String::new())));
         }
         if chosen == FRESH {
-            let Some(name) = host::input("新目录叫什么（控制器名各建在它下面一层）", None)? else {
+            let Some(name) = host::input(
+                if models {
+                    "新目录叫什么（这批数据模型都放进去）"
+                } else {
+                    "新目录叫什么（控制器名各建在它下面一层）"
+                },
+                None,
+            )?
+            else {
                 return Ok(None);
             };
             let name = name.trim().trim_matches('/').to_string();

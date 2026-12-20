@@ -35,18 +35,32 @@ pub struct Built {
 /// settings name, which every controller becomes a subfolder of; empty means the tree root. Without a
 /// class table it carries paths, verbs and parameters, but no field models.
 pub fn document(routes: &[Route], title: &str, under: &str) -> (Value, Vec<String>) {
-    let built = write(routes, title, under, None);
+    let built = write(routes, title, under, "", None);
     (built.doc, built.skipped)
 }
 
 /// The same document with the models the project's types give: every parameter, body and answer
 /// carries its shape, and a shape several of them share is filed once under `components/schemas`.
-pub fn with_models(routes: &[Route], title: &str, under: &str, classes: &Classes<'_>, cfg: &mut Config) -> Built {
+/// `models_under` is the folder those models go into, beside the one `under` names for the endpoints.
+pub fn with_models(
+    routes: &[Route],
+    title: &str,
+    under: &str,
+    models_under: &str,
+    classes: &Classes<'_>,
+    cfg: &mut Config,
+) -> Built {
     let mut shapes = Registry::new(classes, cfg);
-    write(routes, title, under, Some(&mut shapes))
+    write(routes, title, under, models_under, Some(&mut shapes))
 }
 
-fn write(routes: &[Route], title: &str, under: &str, mut shapes: Option<&mut Registry<'_, '_>>) -> Built {
+fn write(
+    routes: &[Route],
+    title: &str,
+    under: &str,
+    models_under: &str,
+    mut shapes: Option<&mut Registry<'_, '_>>,
+) -> Built {
     let models = shapes.is_some();
     let mut paths = Map::new();
     let mut skipped = Vec::new();
@@ -63,13 +77,25 @@ fn write(routes: &[Route], title: &str, under: &str, mut shapes: Option<&mut Reg
         "info": { "title": title, "version": "1.0.0", "description": if models { MODELLED } else { BARE } },
         "paths": paths,
     });
-    let (mut notes, filed) = match &mut shapes {
+    let (mut notes, mut filed) = match &mut shapes {
         Some(reg) => (std::mem::take(&mut reg.notes), reg.held()),
         None => (Vec::new(), json!({})),
     };
     notes.sort();
     notes.dedup();
     if !filed.as_object().is_some_and(Map::is_empty) {
+        // Left alone, the import files a model beside the endpoint that names it, so a batch that
+        // picked a folder of its own has to say so on every model it files. An empty `models_under`
+        // leaves them where the interfaces are.
+        if !models_under.is_empty()
+            && let Some(rows) = filed.as_object_mut()
+        {
+            for (_name, model) in rows {
+                if let Some(object) = model.as_object_mut() {
+                    object.insert("x-apifox-folder".to_string(), json!(models_under));
+                }
+            }
+        }
         doc["components"] = json!({ "schemas": filed });
     }
     Built { doc, skipped, notes }

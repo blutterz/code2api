@@ -51,11 +51,12 @@ impl Report {
     }
 
     /// The OpenAPI document for `routes`, with the data models read from the project's own types.
-    pub fn document(&mut self, routes: &[Route], title: &str, under: &str) -> Built {
+    /// `models_under` names the folder those models are filed in, beside `under` for the endpoints.
+    pub fn document(&mut self, routes: &[Route], title: &str, under: &str, models_under: &str) -> Built {
         // The two borrows are of separate fields: the class table reads the index, the model reader
         // writes the rules it applies as it goes.
         let Report { index, cfg, .. } = self;
-        openapi::with_models(routes, title, under, &Classes::new(index), cfg)
+        openapi::with_models(routes, title, under, models_under, &Classes::new(index), cfg)
     }
 }
 

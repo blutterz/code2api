@@ -201,7 +201,7 @@ fn uploaded() -> (Value, Vec<String>) {
     let index = Index::scan_all(&src);
     let mut cfg = Config::load(&src);
     let routes = scan(&index, &mut cfg);
-    let built = with_models(&routes, "shop", "", &Classes::new(&index), &mut cfg);
+    let built = with_models(&routes, "shop", "", "", &Classes::new(&index), &mut cfg);
     (built.doc, built.notes)
 }
 
@@ -361,7 +361,7 @@ fn a_handler_that_delegates_answers_with_the_type_the_service_writes() {
     let index = Index::scan_all(&src);
     let mut cfg = Config::load(&src);
     let routes = scan(&index, &mut cfg);
-    let built = with_models(&routes, "shop", "", &Classes::new(&index), &mut cfg);
+    let built = with_models(&routes, "shop", "", "", &Classes::new(&index), &mut cfg);
     let add = &built.doc["paths"]["/asset/addOrUpdate"]["post"];
     assert_eq!(add["tags"], json!(["固定资产表 前端控制器"]), "the class comment names the group");
     assert_eq!(add["summary"], json!("新增或修改资产"));
