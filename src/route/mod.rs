@@ -109,6 +109,9 @@ pub struct Route {
     pub args: Vec<Param>,
     /// What the handler returns, as written: the body a caller reads.
     pub returns: Option<Ty>,
+    /// The type `returns` was written in, when that is not the handler's own class: a handler that
+    /// says `= service.add(dto)` names its answer in the service, whose imports say what `R` is.
+    pub returns_in: Option<String>,
     /// Text we could not read — an unfoldable constant, a `${…}` with no value. The route is still
     /// shown with these, so nothing disappears silently and nothing is invented.
     pub unresolved: Vec<String>,

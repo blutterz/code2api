@@ -123,7 +123,7 @@ fn handlers(
         let conditions =
             ["params", "headers", "consumes", "produces"].map(|name| conditions(cfg, &module, map.written, name));
         let [params, headers, consumes, produces] = conditions;
-        let (args, returns) = signature(fold.classes(), cfg, file, &t.fqn, f);
+        let (args, returns, answered) = signature(fold.classes(), cfg, file, &t.fqn, f);
         for verb in verbs(&map, &scope.verbs) {
             for base in &scope.bases {
                 for (path, unresolved) in &paths {
@@ -169,6 +169,7 @@ fn handlers(
                         produces: produces.clone(),
                         args: args.clone(),
                         returns: returns.clone(),
+                        returns_in: answered.clone(),
                         unresolved: missing,
                     });
                 }
@@ -212,6 +213,11 @@ impl Told {
                 _ => {}
             }
         }
+        // No `@Tag`/`@Api` to name the group: the class's own doc comment does, which is what a team
+        // writes when it documents the controller in Chinese rather than annotating it.
+        if out.tags.is_empty() {
+            push(&mut out.tags, class.summary().map(str::to_string));
+        }
         out
     }
 
@@ -246,7 +252,17 @@ impl Told {
                 self.drop |= a.bool_arg("hidden") == Some(true);
             }
             "Hidden" | "ApiIgnore" => self.drop = true,
-            "Deprecated" => self.deprecated = true,
+            "Deprecated" => {
+                self.deprecated = true;
+                // Kotlin's `@Deprecated("该接口已废弃")` says why; a reader of a deprecated endpoint
+                // is exactly the person who needs that sentence.
+                if let Some(marked) = a.str_arg("message").or_else(|| a.str_arg("value")).filter(|t| !t.is_empty()) {
+                    self.description = Some(match self.description.take() {
+                        Some(old) => format!("{old}\n\n已废弃：{marked}"),
+                        None => marked,
+                    });
+                }
+            }
             "ApiResponse" => self.answer(a),
             // `@ApiResponses({@ApiResponse(…), …})`: the answers are written inside.
             "ApiResponses" => {
@@ -338,9 +354,103 @@ fn signature(
     file: &FileModel,
     ty: &str,
     f: &FnDecl,
-) -> (Vec<Param>, Option<Ty>) {
+) -> (Vec<Param>, Option<Ty>, Option<String>) {
     let args = f.params.iter().filter_map(|a| param(classes, cfg, file, ty, a, f.doc.as_ref())).collect();
-    (args, returns(f.ret.as_ref()))
+    let told: Option<(Ty, Option<String>)> = f
+        .ret
+        .clone()
+        .map(|ret| (ret, None))
+        .or_else(|| inferred(classes, file, ty, f).map(|(ret, at)| (ret, Some(at))));
+    (args, told.as_ref().and_then(|(ret, _)| returns(Some(ret))), told.and_then(|(_, at)| at))
+}
+
+/// `fun addOrUpdate(dto: D) = assetService.addOrUpdate(dto)` says no return type: the answer is on
+/// the declaration the body calls, so it is read from there, together with where it was written. One
+/// hop only — a property of the controller whose type the project writes, and the same-named function
+/// on it. A body that is not a single call, a receiver the class does not hold and a target that
+/// declares nothing leave the handler unknown rather than guessed.
+fn inferred(classes: &Classes<'_>, file: &FileModel, enclosing: &str, f: &FnDecl) -> Option<(Ty, String)> {
+    if f.ret.is_some() {
+        return None;
+    }
+    let (recv, name, arity) = call(f.body.as_deref()?)?;
+    let owner = match recv {
+        None => enclosing.to_string(),
+        Some("this") => enclosing.to_string(),
+        Some(field) => {
+            let held = classes.at(enclosing)?.class.props().find(|p| p.name == field)?.ty.clone()?;
+            classes.resolve(file, enclosing, held.base_simple()).fqn
+        }
+    };
+    let chain = classes.at(&owner).map(|d| classes.supers(&d)).unwrap_or_default();
+    chain.iter().find_map(|here| {
+        here.class
+            .fns()
+            .find(|g| g.name == name && g.params.len() == arity)
+            .and_then(|g| g.ret.clone())
+            .filter(|ret| !ret.is("void") && !ret.is("Unit"))
+            .map(|ret| (ret, here.fqn.to_string()))
+    })
+}
+
+/// The function a one-expression body calls: its receiver (`None` for a bare call), its name and how
+/// many arguments it passes. Anything beyond a single trailing call is not a shape worth reading.
+fn call(body: &str) -> Option<(Option<&str>, &str, usize)> {
+    let text = body.trim();
+    let open = text.find('(')?;
+    let callee = text[..open].trim();
+    let close = matching(text, open)?;
+    if text[close + 1..].trim() != "" {
+        return None;
+    }
+    let (recv, name) = match callee.rsplit_once('.') {
+        Some((head, tail)) => (Some(head.trim()), tail.trim()),
+        None => (None, callee),
+    };
+    if name.is_empty()
+        || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        || name.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let inside = &text[open + 1..close];
+    let arity = if inside.trim().is_empty() { 0 } else { split_args(inside) };
+    Some((recv.filter(|r| !r.is_empty() && !r.contains('.')), name, arity))
+}
+
+/// Index of the bracket closing the one at `open`.
+fn matching(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut out = None;
+    for (i, c) in text.char_indices().skip(open) {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    out = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Top-level commas in an argument list, plus one.
+fn split_args(inside: &str) -> usize {
+    let mut depth = 0usize;
+    let mut out = 1usize;
+    for c in inside.chars() {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => out += 1,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// One argument: where its value comes from, and what it holds. `None` when the container supplies it,

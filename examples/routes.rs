@@ -115,7 +115,12 @@ fn read_models(classes: &Classes<'_>, cfg: &mut Config, routes: &[Route], want: 
             }
         }
         if let Some(ty) = &route.returns {
-            registry.of(ty, &ctx);
+            let at = route.returns_in.as_deref().unwrap_or(&route.class);
+            if let Some(held) = classes.at(at) {
+                registry.of(ty, &Ctx::at(&held));
+            } else {
+                registry.of(ty, &ctx);
+            }
         }
     }
     let notes = std::mem::take(&mut registry.notes);

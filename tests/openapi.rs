@@ -28,6 +28,7 @@ fn route(path: &str, method: Option<&str>) -> Route {
         produces: Vec::new(),
         args: Vec::new(),
         returns: None,
+        returns_in: None,
         unresolved: Vec::new(),
     }
 }
@@ -320,4 +321,53 @@ fn a_document_without_a_class_table_claims_no_models() {
         json!({ "application/json": { "schema": {} } }),
         "the body is still there, its shape left blank rather than guessed"
     );
+}
+
+/// The document a Kotlin controller that only names its service call becomes: the answer is read from
+/// the declaration the body calls, in that file, where its own names have their imports.
+#[test]
+fn a_handler_that_delegates_answers_with_the_type_the_service_writes() {
+    let mut src = MemorySources::new();
+    src.add(
+        "core/src/main/kotlin/com/shop/AssetController.kt",
+        "package com.shop\n\
+         import org.springframework.web.bind.annotation.*\n\
+         /**\n\
+          * 固定资产表 前端控制器\n\
+          */\n\
+         @RestController\n\
+         @RequestMapping(\"/asset\")\n\
+         class AssetController(private val assetService: AssetService) {\n\
+             /**\n\
+              * 新增或修改资产\n\
+              */\n\
+             @PostMapping(\"addOrUpdate\")\n\
+             fun addOrUpdate(@RequestBody assetDTO: AssetDTO) = assetService.addOrUpdate(assetDTO)\n\
+         }\n",
+    );
+    src.add(
+        "core/src/main/kotlin/com/shop/AssetService.kt",
+        "package com.shop\n\
+         interface AssetService {\n\
+             fun addOrUpdate(assetDTO: AssetDTO): Wrapper<String>\n\
+         }\n",
+    );
+    src.add("core/src/main/kotlin/com/shop/Wrapper.kt", "package com.shop\nclass Wrapper<T> { var data: T? = null }\n");
+    src.add(
+        "core/src/main/kotlin/com/shop/AssetDTO.kt",
+        "package com.shop\nclass AssetDTO { var name: String? = null }\n",
+    );
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let built = with_models(&routes, "shop", "", &Classes::new(&index), &mut cfg);
+    let add = &built.doc["paths"]["/asset/addOrUpdate"]["post"];
+    assert_eq!(add["tags"], json!(["固定资产表 前端控制器"]), "the class comment names the group");
+    assert_eq!(add["summary"], json!("新增或修改资产"));
+    assert_eq!(
+        add["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({ "$ref": "#/components/schemas/WrapperString" }),
+        "the answer the service declares: {add}"
+    );
+    assert!(built.notes.is_empty(), "nothing had to be given up on: {:?}", built.notes);
 }

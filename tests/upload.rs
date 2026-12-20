@@ -41,6 +41,7 @@ fn route(path: &str, method: &str) -> Route {
         produces: Vec::new(),
         args: Vec::new(),
         returns: None,
+        returns_in: None,
         unresolved: Vec::new(),
     }
 }

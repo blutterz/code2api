@@ -4,6 +4,7 @@
 
 use code2api::resolve::{Config, Index, MemorySources};
 use code2api::route::{Route, Source, scan};
+use serde_json::json;
 
 fn shop() -> MemorySources {
     let mut src = MemorySources::new();
@@ -290,4 +291,129 @@ fn the_endpoint_annotations_answer_for_the_endpoint() {
         "the comment's own paragraphs are the description"
     );
     assert_eq!(noted.tags, ["规格"], "a handler that names none takes the class's `@Tag`");
+}
+
+/// A controller written the way `eairp` writes them: no `@Tag`, the group named in the class comment,
+/// the service held in the constructor, and handlers that say only which call they make.
+fn delegated() -> MemorySources {
+    let mut src = MemorySources::new();
+    src.add(
+        "erp/src/main/kotlin/com/shop/AssetController.kt",
+        "package com.shop\n\
+         import org.springframework.web.bind.annotation.*\n\
+         /**\n\
+          * 固定资产表 前端控制器\n\
+          */\n\
+         @RestController\n\
+         @RequestMapping(\"/asset\")\n\
+         class AssetController(private val assetService: AssetService) {\n\
+             /**\n\
+              * 新增或修改资产\n\
+              */\n\
+             @PostMapping(\"addOrUpdate\")\n\
+             fun addOrUpdate(@RequestBody assetDTO: AssetDTO) = assetService.addOrUpdate(assetDTO)\n\
+             @PutMapping(\"status\")\n\
+             fun updateStatus(\n\
+                 @RequestParam(\"ids\") ids: List<Long>,\n\
+                 @RequestParam(\"status\") status: Int,\n\
+             ) = assetService.updateStatus(ids, status)\n\
+             @GetMapping(\"echo\")\n\
+             fun echo(@RequestParam one: Int) = plus(one)\n\
+             @GetMapping(\"joined\")\n\
+             fun joined(): String = assetService.title() + \"!\"\n\
+             @Deprecated(\"该接口已废弃\")\n\
+             @GetMapping(\"old\")\n\
+             fun old(): String = assetService.title()\n\
+             @GetMapping(\"messy\")\n\
+             fun messy() = assetService.title() + \"!\"\n\
+             @Operation(summary = \"注解说的分组\", hidden = true,)\n\
+             @GetMapping(\"gone\")\n\
+             fun gone() = assetService.addOrUpdate(AssetDTO())\n\
+         }\n",
+    );
+    src.add(
+        "erp/src/main/kotlin/com/shop/AssetService.kt",
+        "package com.shop\n\
+         interface AssetService {\n\
+             fun addOrUpdate(assetDTO: AssetDTO): R<String>\n\
+             fun updateStatus(ids: List<Long>, status: Int): R<String>\n\
+             fun title(): String\n\
+         }\n",
+    );
+    src.add("erp/src/main/kotlin/com/shop/Api.kt", "package com.shop\nclass R<T> { var data: T? = null }\n");
+    src.add(
+        "erp/src/main/kotlin/com/shop/AssetDTO.kt",
+        "package com.shop\nclass AssetDTO { var name: String? = null }\n",
+    );
+    src
+}
+
+#[test]
+fn the_class_comment_names_the_group_when_no_annotation_does() {
+    let src = delegated();
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let page = routes.iter().find(|r| r.function == "addOrUpdate").expect("the handler the class documents");
+    assert_eq!(page.tags, ["固定资产表 前端控制器"], "the group is the Chinese comment, not the class name");
+    assert_eq!(page.summary.as_deref(), Some("新增或修改资产"));
+    assert_eq!(
+        shown(&routes),
+        [
+            "POST /asset/addOrUpdate",
+            "PUT /asset/status",
+            "GET /asset/echo",
+            "GET /asset/joined",
+            "GET /asset/old",
+            "GET /asset/messy",
+        ],
+        "`@Operation(hidden = true,)` written across lines with a trailing comma still takes a handler out"
+    );
+}
+
+#[test]
+fn a_handler_that_only_names_the_call_it_makes_answers_with_its_type() {
+    let src = delegated();
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let said = |name: &str| -> String {
+        routes
+            .iter()
+            .find(|r| r.function == name)
+            .and_then(|r| r.returns.as_ref())
+            .map(|t| t.display())
+            .unwrap_or_default()
+    };
+    let one = routes.iter().find(|r| r.function == "addOrUpdate").expect("the delegating handler");
+    assert_eq!(said("addOrUpdate"), "R<String>", "read off the service the constructor holds");
+    assert_eq!(one.returns_in.as_deref(), Some("com.shop.AssetService"), "and said to come from there");
+    assert_eq!(said("updateStatus"), "R<String>", "however the handler writes out its own parameters");
+    let classes = code2api::resolve::Classes::new(&index);
+    let held = code2api::schema::Registry::new(&classes, &mut cfg)
+        .shape_of_written(one.returns_in.as_deref().unwrap(), one.returns.as_ref().unwrap());
+    assert_eq!(
+        held,
+        Some(json!({ "$ref": "#/components/schemas/RString" })),
+        "the type is read in the file that wrote it, where its names have imports: {held:?}"
+    );
+    let own = routes.iter().find(|r| r.function == "joined").expect("the handler that names its answer");
+    assert_eq!(own.returns_in, None, "a handler that writes its own return type says nothing extra");
+    assert_eq!(said("messy"), "", "a body that goes past one call is not a shape worth guessing");
+    assert_eq!(said("echo"), "", "a function of the controller itself is left unknown rather than sought");
+}
+
+/// `@Deprecated("该接口已废弃")` is Kotlin's, and the reason it carries is the sentence a caller of a
+/// deprecated endpoint needs. Java's takes none.
+#[test]
+fn a_deprecation_says_itself_beside_the_flag() {
+    let src = delegated();
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let old = routes.iter().find(|r| r.function == "old").expect("the deprecated handler");
+    assert!(old.deprecated);
+    assert_eq!(old.description.as_deref(), Some("该接口已废弃"), "a handler with no comment carries the reason");
+    let said = routes.iter().find(|r| r.function == "addOrUpdate").unwrap();
+    assert!(!said.deprecated);
 }

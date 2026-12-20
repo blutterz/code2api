@@ -280,7 +280,9 @@ fn shape_of(arg: &Param, route: &Route, shapes: Option<&mut Registry<'_, '_>>) -
 
 /// What the handler answers: the code it says, and the shape of what it returns beside it.
 fn responses(route: &Route, verb: &str, shapes: Option<&mut Registry<'_, '_>>) -> Value {
-    let said = route.returns.as_ref().and_then(|ty| shapes.and_then(|reg| reg.shape_of_written(&route.class, ty)));
+    // The answer was written by the handler, unless the source it delegates to said it there.
+    let owner = route.returns_in.as_deref().unwrap_or(&route.class);
+    let said = route.returns.as_ref().and_then(|ty| shapes.and_then(|reg| reg.shape_of_written(owner, ty)));
     let mut out = Map::new();
     out.insert("200".to_string(), json!({ "description": "成功", "content": answered(&route.produces, verb, said) }));
     for (code, text) in &route.responses {
