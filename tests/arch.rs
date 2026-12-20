@@ -53,8 +53,9 @@ fn a_layer_never_reaches_up() {
 fn only_the_host_end_needs_the_ide() {
     // A file added to this list means the boundary moved: worth a deliberate look, not a reflex.
     // `apifox.rs` is the second host end: the upload asks the user and calls the network, and nothing
-    // under it (`openapi`, `route`, …) may.
-    let host_end = ["apifox.rs", "lib.rs", "state.rs"];
+    // under it (`openapi`, `route`, …) may. `mapping.rs` is the third: the answers are a project file,
+    // so reading and writing them is a host call — `apifox` is the only one above it.
+    let host_end = ["apifox.rs", "lib.rs", "mapping.rs", "state.rs"];
     let mut talking = files("")
         .into_iter()
         .filter(|(_, text)| text.contains("openidea_plugin"))

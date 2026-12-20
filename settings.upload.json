@@ -20,66 +20,12 @@
       "description": "填 https 地址。应用后 IDE 会问你是否允许插件访问这台服务器。",
       "when": { "key": "server", "equals": "private" }
     },
-    "modules": {
-      "type": "array",
-      "title": "代码模块与 Apifox 的对应关系",
-      "group": "导入",
-      "default": [],
-      "description": "可选：只用来把某些模块钉在固定去处。不填这张表时，上传会问你选 Apifox 项目、接口目录、数据模型目录和分支，选完按代码模块记住，下次直接确认。要差别对待时才写行：一个多模块工程每行一个模块，各钉自己的 Apifox 项目、目录和分支。格子可以填名字也可以填 ID（如 后端/order、开发分支），也可以填网页版项目设置里的数字 ID；留空的格子用上传时选的那个。代码模块填 Maven/Gradle 模块名（如 eairp-order、common/common-all），或控制器 Javadoc 里 @module 写的项目名。行会连同它下面的子模块一起管：common 管着 common/common-all。",
-      "items": {
-        "type": "object",
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "title": "启用",
-            "default": true,
-            "description": "关掉后这一行不作数，这个模块回到上传时问你选哪里。"
-          },
-          "module": {
-            "type": "string",
-            "title": "代码模块",
-            "default": "",
-            "description": "模块名或 @module 的项目名；留空给所有没有匹配的模块兜底。"
-          },
-          "project": {
-            "type": "string",
-            "title": "Apifox 项目 ID",
-            "default": "",
-            "description": "网页版项目设置里的数字 ID；留空用上传时选的那个项目。"
-          },
-          "apifoxModule": {
-            "type": "string",
-            "title": "Apifox 模块",
-            "default": "",
-            "description": "项目里的模块名（旧版「分组」）或它的 ID；留空进项目的默认模块。"
-          },
-          "folder": {
-            "type": "string",
-            "title": "接口导入到",
-            "default": "",
-            "description": "这一行的接口在 Apifox 里的上级目录，可填目录名（如 后端/order）或目录 ID；名字不在目录树里时，这次上传在它下面各建一层。留空用下面「接口导入到」的默认值。"
-          },
-          "schemaFolder": {
-            "type": "string",
-            "title": "数据模型导入到",
-            "default": "",
-            "description": "这一行的数据模型放在哪个目录，可填目录名（如 后端/公共）或目录 ID；名字不在模型目录树里时，这次上传建在它下面一层。填了就不再问这一项；留空则上传时从模型目录树里选，默认是数据模型根目录（不分目录）。"
-          },
-          "branch": {
-            "type": "string",
-            "title": "分支",
-            "default": "",
-            "description": "要传到某个分支时填它的名字或 ID；留空传主分支。"
-          }
-        }
-      }
-    },
     "folder": {
       "type": "string",
       "title": "接口导入到",
       "group": "导入",
       "default": "",
-      "description": "所有模块共用的接口上级目录，可填目录名（如 后端/demo）或目录 ID。填了就按它走、上传时不再问这一格；留空则每次上传从 Apifox 的目录树里选，选完按代码模块记住。每个控制器仍是它下面的一个目录。上面表里那一行填了目录时，以那一行为准。"
+      "description": "所有模块共用的接口上级目录，可填目录名（如 后端/demo）或目录 ID。留空则每次上传从 Apifox 的目录树里选，选完记在工程的 .openidea/code2api.toml 里，下次直接进确认。填了就按这里走、不再问，也不受那个文件的影响。每个控制器仍是它下面的一个目录。"
     },
     "overwrite": {
       "type": "string",
@@ -91,7 +37,7 @@
         {
           "value": "ASK",
           "label": "每次问我",
-          "description": "第一次回答后记住；用本页的「清除记住的答案」可以重新问"
+          "description": "第一次回答后记在工程的 .openidea/code2api.toml 里；用本页的「清除全部重来」可以重新问"
         },
         {
           "value": "AUTO_MERGE",
@@ -121,12 +67,12 @@
       "group": "导入",
       "enum": ["ASK", "AUTO_MERGE", "OVERWRITE_EXISTING", "KEEP_EXISTING", "CREATE_NEW"],
       "default": "ASK",
-      "description": "模型是有人在 Apifox 里补字段、补示例的地方，所以和接口分开问；一次回答按工程记住。",
+      "description": "模型是有人在 Apifox 里补字段、补示例的地方，所以和接口分开问；一次回答记在工程的 .openidea/code2api.toml 里。",
       "enumOptions": [
         {
           "value": "ASK",
           "label": "每次问我",
-          "description": "第一次回答后记住；用本页的「清除记住的答案」可以重新问"
+          "description": "第一次回答后记在工程的 .openidea/code2api.toml 里；用本页的「清除全部重来」可以重新问"
         },
         {
           "value": "AUTO_MERGE",
@@ -156,7 +102,7 @@
       "group": "导入",
       "enum": ["ASK", "KEEP", "MOVE"],
       "default": "KEEP",
-      "description": "接口在源码里换了目录（改了 @module、控制器改名、你调整了「接口导入到」）以后，Apifox 里它的位置跟不跟着动。",
+      "description": "接口在源码里换了目录（改了 @module、控制器改名、你调整了「接口导入到」）以后，Apifox 里它的位置跟不跟着动。选「每次问我」时，第一次回答记在工程的 .openidea/code2api.toml 里。",
       "enumOptions": [
         {
           "value": "KEEP",
@@ -171,7 +117,7 @@
         {
           "value": "ASK",
           "label": "每次问我",
-          "description": "第一次回答后记住；用本页的「清除记住的答案」可以重新问"
+          "description": "第一次回答后记在工程的 .openidea/code2api.toml 里；用本页的「清除全部重来」可以重新问"
         }
       ]
     }

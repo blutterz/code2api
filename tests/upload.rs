@@ -1,17 +1,28 @@
-//! The upload as the user meets it: what the settings page says, the questions that are left, the
-//! one request sent, and what the answer is worth. The token is only ever where the host puts it —
-//! the plugin builds the header with the literal placeholder and never reads the secret.
+//! The upload as the user meets it: what the settings page says, the project's own answer file, the
+//! questions that are left, the one request sent, and what the answer is worth. The token is only ever
+//! where the host puts it — the plugin builds the header with the literal placeholder and never reads
+//! the secret.
 
-use code2api::apifox::{check, choose_project, flat, forget_answers, named, upload};
+use code2api::apifox::{check, choose_project, flat, forget_answers, named, open_mapping, upload};
+use code2api::mapping::{Mapping, PATH};
 use code2api::openapi::{Built, document};
 use code2api::route::Route;
 use openidea_plugin::{Error, HttpRequest, HttpResponse, host, mock::MockHost};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "tok-1234567890";
-const GRANTED: &[&str] = &["project.read", "storage", "secrets", "net:api.apifox.com"];
-/// The opened project an upload belongs to: remembered answers are keyed by it.
+const GRANTED: &[&str] = &["project.read", "project.write", "storage", "secrets", "net:api.apifox.com"];
+/// The opened project an upload belongs to: its file holds the answers.
 const SCOPE: &str = "/home/dev/shop";
+
+/// A mock with `scope` open and the plugin's capabilities granted: the answer file is read and
+/// written inside the opened project, so every upload test needs one.
+fn granted_host(scope: &str) -> MockHost {
+    let mock = MockHost::install().with_capabilities(GRANTED);
+    mock.set_project_root(Some(scope));
+    mock.set_secret("apifox_token", TOKEN);
+    mock
+}
 
 /// An upload over a document built without a class table: the questions, the request and the answer
 /// are the same, and these tests are about nothing else.
@@ -61,9 +72,7 @@ fn routes() -> Vec<Route> {
 }
 
 fn answered(answers: &[Option<&[&str]>]) -> MockHost {
-    let mock = MockHost::install();
-    let mock = mock.with_capabilities(GRANTED);
-    mock.set_secret("apifox_token", TOKEN);
+    let mock = granted_host(SCOPE);
     for answer in answers {
         mock.answer_next_prompt(*answer);
     }
@@ -112,16 +121,34 @@ fn urls(mock: &MockHost) -> Vec<String> {
     mock.requests().iter().map(|request| request.url.clone()).collect()
 }
 
+/// The answers this project's file holds: read back the way the next upload reads them.
+fn answers(scope: &str) -> Mapping {
+    Mapping::load(scope).unwrap_or_default()
+}
+
+/// The file an earlier upload wrote, put there by hand.
+fn wrote(mock: &MockHost, answers: &str) {
+    mock.add_file(PATH, answers);
+}
+
 /// The same with answers written on the settings page. A question the page has answered is not
 /// asked, so the prompts scripted here but never read are the proof it was skipped.
 fn configured(prompts: &[Option<&[&str]>], settings: &[(&str, &str)]) -> MockHost {
-    granted(prompts, settings, GRANTED)
+    let mock = granted_host(SCOPE);
+    for answer in prompts {
+        mock.answer_next_prompt(*answer);
+    }
+    for (key, value) in settings {
+        mock.set_setting(key, value);
+    }
+    mock
 }
 
 /// [`configured`] with a capability list of its own: a private deployment is a second host the
 /// user has to allow, and the mock refuses a request the plugin was not granted.
 fn granted(prompts: &[Option<&[&str]>], settings: &[(&str, &str)], capabilities: &[&str]) -> MockHost {
     let mock = MockHost::install().with_capabilities(capabilities);
+    mock.set_project_root(Some(SCOPE));
     mock.set_secret("apifox_token", TOKEN);
     for answer in prompts {
         mock.answer_next_prompt(*answer);
@@ -147,35 +174,6 @@ const MOVED: &[&str] = &["MOVE"];
 /// already exist, then the data models, then the go-ahead. 接口位置改变时 is answered by the
 /// setting's own default, so it is not asked.
 const ASKS: [Option<&[&str]>; 4] = [Some(PROJECT), Some(MERGE), Some(MERGE), Some(GO)];
-
-/// Where a remembered answer for `scope` is kept, as `apifox` names it.
-fn chosen(scope: &str) -> String {
-    format!("project@{}", scope.trim_start_matches('/'))
-}
-
-fn mode(scope: &str) -> String {
-    format!("overwrite@{}", scope.trim_start_matches('/'))
-}
-
-/// Where the answer to 已存在的数据模型如何处理 is kept.
-fn schema(scope: &str) -> String {
-    format!("schema-overwrite@{}", scope.trim_start_matches('/'))
-}
-
-/// Where the answer to 接口位置改变时 is kept.
-fn moved(scope: &str) -> String {
-    format!("endpoint-moved@{}", scope.trim_start_matches('/'))
-}
-
-/// The name that goes with a remembered project id, so a question can say which project it means.
-fn remembered_name(scope: &str) -> String {
-    format!("project-name@{}", scope.trim_start_matches('/'))
-}
-
-/// Where every module's picked 目录/模块/分支 for a project is kept, as one table.
-fn targets(scope: &str) -> String {
-    format!("targets@{}", scope.trim_start_matches('/'))
-}
 
 #[test]
 fn the_first_upload_asks_about_both_kinds_of_existing_data_and_sends_one_document() {
@@ -213,11 +211,15 @@ fn the_first_upload_asks_about_both_kinds_of_existing_data_and_sends_one_documen
     paths.sort();
     assert_eq!(paths, ["/basic/operator/list", "/basic/operator/pageList"], "both handlers ride in one document");
 
-    // The answers are kept for this project, so the next run does not ask again.
-    assert_eq!(mock.storage()[&chosen(SCOPE)], "1024");
-    assert_eq!(mock.storage()[&mode(SCOPE)], "AUTO_MERGE");
-    assert_eq!(mock.storage()[&schema(SCOPE)], "AUTO_MERGE", "the models were asked about apart");
-    assert!(!mock.storage().contains_key(&moved(SCOPE)), "the setting answered it, so nothing was remembered");
+    // The answers land in the project's own file, where the next run reads them and a person can
+    // read them too.
+    let kept = answers(SCOPE);
+    assert_eq!(kept.project.value, "1024");
+    assert_eq!(kept.project.named, "双本ERP", "an id is written with the name Apifox shows for it");
+    assert_eq!(kept.overwrite, "AUTO_MERGE");
+    assert_eq!(kept.schema_overwrite, "AUTO_MERGE", "the models were asked about apart");
+    assert!(kept.moved.is_empty(), "the setting answered it, so nothing was written");
+    assert_eq!(kept.rows.iter().map(|row| row.module.as_str()).collect::<Vec<_>>(), ["core"], "per module");
     let task = &mock.tasks()[0];
     assert_eq!(task.title, "上传接口到 Apifox");
     assert_eq!(task.reports.last().unwrap().0, 4, "the progress reaches its end: {:?}", task.reports);
@@ -257,34 +259,81 @@ fn the_apifox_project_is_chosen_from_the_list_apifox_returns() {
     assert_eq!(header("Authorization").as_deref(), Some("Bearer tok-1234567890"));
     assert_eq!(header("X-Project-Id"), None, "the list is about every project this token reaches");
     assert_eq!(imports(&mock)[0].url, "https://api.apifox.com/v1/projects/2048/import-openapi?locale=zh-CN");
-    assert_eq!(mock.storage()[&chosen(SCOPE)], "2048");
+    assert_eq!(answers(SCOPE).project.value, "2048");
 }
 
-/// The project command: it lists again even when an answer is remembered, and dismissing the
-/// pick leaves the remembered one in place. Each workspace keeps its own answer.
+/// The project command: it lists again even when an answer is written, and dismissing the pick
+/// leaves the written one in place. The name comes from Apifox's list, beside the id.
 #[test]
 fn choosing_the_project_again_relists_and_a_dismissed_pick_changes_nothing() {
-    let mock = MockHost::install().with_capabilities(GRANTED);
-    mock.set_secret("apifox_token", TOKEN);
-    host::storage::set(&chosen(SCOPE), "2048").unwrap();
+    let mock = granted_host(SCOPE);
+    wrote(&mock, "project = \"2048\"   # 演示项目\n");
     mock.on_fetch(|_| Ok(projects_response()));
     mock.answer_next_prompt(Some(&["1024"]));
     assert_eq!(choose_project(SCOPE).unwrap(), "本项目的接口上传到 Apifox 项目 「双本ERP」(1024)。");
-    // The answer had to be one of the rows Apifox listed, so getting here is the proof they were
-    // offered; the title names what was chosen before.
-    assert_eq!(mock.storage()[&chosen(SCOPE)], "1024");
-    assert_eq!(mock.storage()[&remembered_name(SCOPE)], "双本ERP", "the list is where the name comes from");
+    let kept = answers(SCOPE);
+    assert_eq!(kept.project.value, "1024");
+    assert_eq!(kept.project.named, "双本ERP", "the list is where the name comes from");
+    let written = host::project_of(SCOPE).unwrap().read_file(PATH).unwrap();
+    assert!(written.contains("# 双本ERP"), "{written}");
+    assert!(!written.contains("演示项目"), "the old comment goes with the old id: {written}");
 
     mock.answer_next_prompt(None);
     assert_eq!(choose_project(SCOPE).unwrap(), "未更改，本项目仍上传到 Apifox 项目 「双本ERP」(1024)。");
-    assert_eq!(mock.storage()[&chosen(SCOPE)], "1024");
-
-    mock.answer_next_prompt(Some(&["1024"]));
-    assert_eq!(choose_project("/home/dev/other").unwrap(), "本项目的接口上传到 Apifox 项目 「双本ERP」(1024)。");
-    assert_eq!(mock.storage()[&chosen("/home/dev/other")], "1024", "each workspace keeps its own");
-    assert_eq!(mock.storage()[&remembered_name("/home/dev/other")], "双本ERP");
+    assert_eq!(answers(SCOPE).project.value, "1024");
 }
 
+/// The settings page's 「打开上传对应关系文件」: a project that never uploaded is given the blank
+/// manual so there is something to edit; a project that has one is taken to it, unchanged.
+#[test]
+fn opening_the_answer_file_writes_the_blank_manual_once() {
+    let mock = granted_host(SCOPE);
+    assert_eq!(
+        open_mapping(SCOPE).unwrap(),
+        "这个工程还没写过去处：新建了空的 .openidea/code2api.toml，也可以什么都不填、上传时选。"
+    );
+    assert_eq!(mock.opened_locations(), [("/home/dev/shop/.openidea/code2api.toml".to_string(), 0, 0)]);
+    let written = host::project_of(SCOPE).unwrap().read_file(PATH).unwrap();
+    assert!(written.contains("[[module]]"), "the blank file says what the keys mean: {written}");
+    assert!(!answers(SCOPE).filled(), "and answers nothing itself");
+
+    wrote(&mock, "project = \"2048\"\n");
+    assert_eq!(open_mapping(SCOPE).unwrap(), "已打开 .openidea/code2api.toml：改完直接上传就按改后的走。");
+    assert_eq!(answers(SCOPE).project.value, "2048", "the button never overwrites what is there");
+}
+
+/// What an older version kept in the plugin's own store is the file's starting point, and it is gone
+/// once the file has taken it — so a row deleted afterwards really does ask again.
+#[test]
+fn answers_an_older_version_kept_move_into_the_file_and_go_away() {
+    let mock = granted_host(SCOPE);
+    for (key, value) in [
+        ("project@home/dev/shop", "1024"),
+        ("project-name@home/dev/shop", "双本ERP"),
+        ("overwrite@home/dev/shop", "AUTO_MERGE"),
+        ("schema-overwrite@home/dev/shop", "AUTO_MERGE"),
+        ("targets@home/dev/shop", r#"{"core":{"project":"1024","endpoint":7001,"named":{"endpoint":"后端/erp"}}}"#),
+    ] {
+        host::storage::set(key, value).unwrap();
+    }
+    mock.answer_next_prompt(Some(&["7002"]));
+    mock.answer_next_prompt(Some(&["root"]));
+    mock.answer_next_prompt(Some(&["go"]));
+    listing(&mock, counters(1, 0, 0, 0, json!([])));
+    let two = vec![route("/basic/operator/pageList", "POST"), in_module("/basic/order/list", "GET", "api", "Order")];
+    send(&two, "shop").unwrap();
+
+    let kept = answers(SCOPE);
+    assert_eq!(kept.project.value, "1024", "the project it used before");
+    assert_eq!(kept.project.named, "双本ERP", "with the name the old store kept beside it");
+    assert_eq!(kept.overwrite, "AUTO_MERGE");
+    assert_eq!(kept.row_for("core").unwrap().folder.value, "7001", "the placement the old store held");
+    assert_eq!(kept.row_for("api").unwrap().folder.value, "7002", "besides the one asked now");
+    assert!(mock.storage().is_empty(), "the old keys are dropped once the file has them");
+}
+
+/// The answers live in the project, so another workspace starts blank: its questions are asked
+/// again, and dismissing one leaves that project without a file rather than reusing the first one's.
 #[test]
 fn answers_are_remembered_per_opened_project() {
     let mock = remembered("2048", "AUTO_MERGE");
@@ -296,11 +345,11 @@ fn answers_are_remembered_per_opened_project() {
         "https://api.apifox.com/v1/projects/2048/import-openapi?locale=zh-CN"
     );
 
-    // Another workspace: nothing was chosen for it, so the questions start over — and its answer does
-    // not move the first one.
-    replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    send_at("/home/dev/other", &routes(), "other").unwrap_err();
-    assert_eq!(mock.storage()[&chosen(SCOPE)], "2048", "the first project keeps its own answer");
+    let other = granted_host("/home/dev/other");
+    replies_with(&other, counters(1, 0, 0, 0, json!([])));
+    assert_eq!(send_at("/home/dev/other", &routes(), "other").unwrap(), "已取消上传。");
+    assert_eq!(imports(&other).len(), 0, "the other workspace asks for its own project");
+    assert!(!Mapping::written("/home/dev/other"), "a dismissed question writes nothing");
 }
 
 /// 匹配到相同接口时 and 匹配到相同数据模型时 are their own settings, answered apart and sent as the
@@ -326,8 +375,9 @@ fn the_new_questions_are_asked_once_and_remembered() {
     let mock = answered(&ASKS);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
-    assert_eq!(mock.storage()[&schema(SCOPE)], "AUTO_MERGE");
-    assert!(!mock.storage().contains_key(&moved(SCOPE)));
+    let kept = answers(SCOPE);
+    assert_eq!(kept.schema_overwrite, "AUTO_MERGE");
+    assert!(kept.moved.is_empty(), "the conservative answer is sent, not remembered");
     let body: Value = serde_json::from_slice(&imports(&mock).remove(0).body.unwrap()).unwrap();
     assert_eq!(
         body["options"]["updateFolderOfChangedEndpoint"],
@@ -345,7 +395,7 @@ fn being_asked_about_a_moved_endpoint_remembers_the_directory_choice() {
     );
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
-    assert_eq!(mock.storage()[&moved(SCOPE)], "MOVE");
+    assert_eq!(answers(SCOPE).moved, "MOVE");
     let body: Value = serde_json::from_slice(&imports(&mock).remove(0).body.unwrap()).unwrap();
     assert_eq!(body["options"]["updateFolderOfChangedEndpoint"], json!(true));
 }
@@ -372,15 +422,17 @@ fn carried(request: &HttpRequest) -> Value {
     serde_json::from_str(body["input"].as_str().unwrap()).unwrap()
 }
 
-/// 功能一：each row of the module table sends its own document to its own project, folder, data
+/// Every row of the project's own file sends its own document to its own project, folder, data
 /// model folder and branch. Two modules never travel in one import.
 #[test]
 fn a_mapped_module_is_uploaded_where_its_row_says() {
-    let rows = r#"[
-      {"enabled":true,"module":"core","project":"1024","apifoxModule":"77","folder":"后端","schemaFolder":"501","branch":"9"},
-      {"enabled":true,"module":"api","project":"2048","folder":"接口"}
-    ]"#;
-    let mock = configured(&ASKS, &[("modules", rows)]);
+    let mock = answered(&ASKS);
+    wrote(
+        &mock,
+        "[[module]]\nmodule = \"core\"\nproject = \"1024\"   # 双本ERP\napifox-module = \"77\"\n\
+         folder = \"后端\"\nschema-folder = \"501\"\nbranch = \"9\"\n\n[[module]]\n\
+         module = \"api\"\nproject = \"2048\"\nfolder = \"接口\"\n",
+    );
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     let two = vec![route("/basic/operator/pageList", "POST"), in_module("/basic/order/list", "GET", "api", "Order")];
     let line = send(&two, "shop").unwrap();
@@ -415,12 +467,12 @@ fn a_mapped_module_is_uploaded_where_its_row_says() {
     assert!(line.contains("api → 2048，目录「接口」：接口 新增 1、更新 0、跳过 0"), "said: {line}");
 }
 
-/// A row speaks for the modules under it, so one line covers a whole subtree — and a row switched
-/// off covers nothing, leaving the module to the settings above the table.
+/// A row speaks for the modules under it, so one block covers a whole subtree — and a row switched
+/// off covers nothing, leaving the module to the questions above it.
 #[test]
 fn a_row_covers_the_modules_below_it_and_a_disabled_row_covers_nothing() {
-    let nested = r#"[{"enabled":true,"module":"common","project":"1024","folder":"公共"}]"#;
-    let mock = configured(&ASKS, &[("modules", nested)]);
+    let mock = answered(&ASKS);
+    wrote(&mock, "[[module]]\nmodule = \"common\"\nproject = \"1024\"\nfolder = \"公共\"\n");
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(
         &[
@@ -435,8 +487,8 @@ fn a_row_covers_the_modules_below_it_and_a_disabled_row_covers_nothing() {
     assert_eq!(carried(&sent[0])["paths"].as_object().unwrap().keys().collect::<Vec<_>>(), ["/common/a", "/common/b"]);
     assert_eq!(sent[0].url, "https://api.apifox.com/v1/projects/1024/import-openapi?locale=zh-CN");
 
-    let off = r#"[{"enabled":false,"module":"core","project":"2048"}]"#;
-    let mock = configured(&ASKS, &[("modules", off)]);
+    let mock = answered(&ASKS);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nenabled = false\nproject = \"2048\"\n");
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     assert_eq!(
@@ -446,29 +498,38 @@ fn a_row_covers_the_modules_below_it_and_a_disabled_row_covers_nothing() {
     );
 }
 
-/// 功能二：a controller that says it belongs to a module the table has no row for is not a decision
-/// the plugin makes on its own — the tag was written to send it somewhere else.
+/// A controller whose `@module` tag names a module no row covers is not a decision this plugin makes
+/// on its own — the tag was written to send it somewhere else. The rows are the project's file, so it
+/// can add them and open the file instead of pointing at a page.
 #[test]
-fn a_module_the_table_does_not_name_offers_the_settings_page_and_stops() {
-    let rows = r#"[{"enabled":true,"module":"core","project":"1024"}]"#;
+fn a_tagged_module_no_row_covers_adds_its_row_and_stops() {
     let named = || {
         let mut one = route("/mini/order/list", "GET");
         one.module = "员工小程序".to_string();
         one.file = "api/eairp-api/src/main/java/com/shop/MiniController.java".to_string();
         one
     };
-    let mock = configured(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["settings"][..])], &[("modules", rows)]);
+    let mock = answered(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["rows"][..])]);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nproject = \"1024\"\n");
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     assert_eq!(
         send(&[named()], "shop").unwrap(),
-        "已打开 Code2Api 设置页：为 「员工小程序」 补上对应关系，然后重新上传。"
+        "已在 .openidea/code2api.toml 里为 「员工小程序」 各加一行并打开了这个文件：写上各自的去处，然后重新上传。"
     );
     assert!(imports(&mock).is_empty(), "nothing went out while the mapping was missing");
-    assert_eq!(mock.opened_settings(), [Some("upload".to_string())], "and the page that holds the table opens");
+    assert_eq!(mock.opened_locations(), [("/home/dev/shop/.openidea/code2api.toml".to_string(), 0, 0)]);
+    let written = answers(SCOPE);
+    assert_eq!(
+        written.rows.iter().map(|row| row.module.as_str()).collect::<Vec<_>>(),
+        ["core", "员工小程序"],
+        "asked for, not answered for"
+    );
+    let row = written.row_for("员工小程序").unwrap();
+    assert!(row.project.value.is_empty() && row.folder.value.is_empty(), "an empty row to fill in: {row:?}");
 
     // Answered "upload it with the rest" is the old single-module behaviour, kept on purpose.
-    let mock =
-        configured(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["default"][..]), Some(GO)], &[("modules", rows)]);
+    let mock = answered(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["default"][..]), Some(GO)]);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nproject = \"1024\"\n");
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&[named(), route("/basic/operator/pageList", "POST")], "shop").unwrap();
     let sent = imports(&mock);
@@ -480,12 +541,12 @@ fn a_module_the_table_does_not_name_offers_the_settings_page_and_stops() {
     );
 }
 
-/// A module the source never named is not a missing mapping: without a row it follows the settings,
-/// as it did before the table existed.
+/// A module the source never named is not a missing mapping: without a row it follows the answers
+/// above it, as it did before the file existed.
 #[test]
 fn a_code_module_with_no_row_and_no_module_tag_uses_the_default_target() {
-    let rows = r#"[{"enabled":true,"module":"core","project":"1024"}]"#;
-    let mock = configured(&ASKS, &[("modules", rows)]);
+    let mock = answered(&ASKS);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nproject = \"1024\"\n");
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&[in_module("/other/list", "GET", "report", "Report")], "shop").unwrap();
     assert_eq!(imports(&mock).len(), 1, "and it was not stopped to ask about it");
@@ -550,7 +611,10 @@ fn the_folder_picked_out_of_apifox_is_the_folder_the_import_names() {
         json!("OperatorController"),
         "the id places the batch, so the document only names the controller's own layer"
     );
-    assert!(mock.storage()[&targets(SCOPE)].contains("\"endpoint\":7001"), "remembered for this module");
+    let kept = answers(SCOPE);
+    let row = kept.row_for("core").expect("the module got its own row");
+    assert_eq!(row.folder.value, "7001", "remembered for this module");
+    assert_eq!(row.schema_folder.value, "2185442");
 
     // The second upload of the same module asks nothing and sends the same place.
     mock.answer_next_prompt(Some(&["go"]));
@@ -561,12 +625,12 @@ fn the_folder_picked_out_of_apifox_is_the_folder_the_import_names() {
     assert_eq!(options(&again)["targetEndpointFolderId"], json!(7001), "the same place, without asking");
 }
 
-/// A row of the settings table may say a directory in words: the id is looked up in Apifox's tree, so
-/// the page does not ask anyone to hunt for numbers.
+/// A row of the project's file may say a directory in words: the id is looked up in Apifox's tree, so
+/// nobody has to hunt for numbers to write the file by hand.
 #[test]
 fn a_row_that_names_a_folder_sends_the_id_that_folder_has() {
-    let rows = r#"[{"enabled":true,"module":"core","folder":"后端/erp","schemaFolder":"公共","branch":"main"}]"#;
-    let mock = configured(&ASKS, &[("modules", rows)]);
+    let mock = answered(&ASKS);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/erp\"\nschema-folder = \"公共\"\nbranch = \"main\"\n");
     listing(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
@@ -603,6 +667,11 @@ fn a_new_directory_is_written_into_the_document_under_the_parent_picked() {
         carried(&sent)["paths"]["/basic/operator/list"]["get"]["x-apifox-folder"],
         json!("客户小程序/OperatorController"),
         "one layer for the new directory, one for the controller"
+    );
+    assert_eq!(
+        answers(SCOPE).row_for("core").unwrap().folder.value,
+        "根目录/客户小程序",
+        "the row remembers the layer asked for, not the folder it hangs off"
     );
 }
 
@@ -685,9 +754,8 @@ fn the_only_model_folder_is_still_a_question_and_the_root_is_its_default() {
     assert_eq!(options(&sent).get("targetSchemaFolderId"), None, "the root is the absence of a folder");
     assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!(""), "and the models are filed under nothing");
     assert!(
-        mock.storage()[&targets(SCOPE)].contains("\"schema\":null,\"modelsFolder\":\"\""),
-        "remembered as the root, so the next upload of this module asks nothing: {:?}",
-        mock.storage()[&targets(SCOPE)]
+        answers(SCOPE).row_for("core").expect("the module got its row").schema_folder.value.is_empty(),
+        "the root is the row's own blank cell, so the next upload of this module asks nothing"
     );
 }
 
@@ -720,14 +788,130 @@ fn a_new_model_directory_is_built_under_the_parent_picked() {
     let sent = imports(&mock).pop().unwrap();
     assert_eq!(options(&sent)["targetSchemaFolderId"], json!(2185442), "建在「后端」下");
     assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("控制器模型"), "the new layer only");
+    let kept = answers(SCOPE);
+    let row = kept.row_for("core").unwrap();
+    assert_eq!(row.folder.value, "7001", "a folder that exists is remembered by its id");
+    assert_eq!(row.schema_folder.value, "后端/控制器模型", "a layer that has to be built by its path");
 }
 
-/// A settings row may pin the models' folder instead of being asked: a name the tree has is an id,
+/// The same answer with no parent chosen is a directory at the data models' root, and a slashed name
+/// is not filed as a path there the way it is for interfaces: the row keeps the name the folder ends
+/// up with, so the next upload sends that folder instead of asking for the layer again.
+#[test]
+fn a_model_directory_built_at_the_root_is_remembered_by_its_own_name() {
+    let mock = answered(&[
+        Some(PROJECT),
+        Some(MERGE),
+        Some(MERGE),
+        Some(&["7001"]),
+        Some(&["new"]),
+        Some(&["eairp/erp-模型"]),
+        Some(&["root"]),
+        Some(GO),
+    ]);
+    listing(&mock, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&mock).pop().unwrap();
+    assert_eq!(options(&sent).get("targetSchemaFolderId"), None, "no parent: the models' own root");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("eairp/erp-模型"), "this upload builds it");
+    let kept = answers(SCOPE);
+    assert_eq!(kept.row_for("core").unwrap().schema_folder.value, "erp-模型");
+}
+
+/// An answer is written into the file the moment it is given, and the row it writes can read back as
+/// a placement of its own: a name the tree already has resolves to its id, where the answer said
+/// 新建. Both routes of a module must still travel together, or one controller is imported twice
+/// into two places — which a real upload did to a `@module` tagged controller.
+#[test]
+fn a_module_travels_as_one_batch_even_when_its_answer_resolves_to_an_id() {
+    let mock = answered(&[
+        Some(PROJECT),
+        Some(MERGE),
+        Some(MERGE),
+        Some(&["7001"]),
+        Some(&["new"]),
+        Some(&["后端/宠物店"]),
+        Some(&["root"]),
+        Some(GO),
+    ]);
+    listing(&mock, counters(4, 0, 0, 0, json!([])));
+    send(
+        &[
+            in_module("/core/a", "POST", "core", "Asset"),
+            in_module("/core/b", "GET", "core", "Asset"),
+            in_module("/mini/a", "GET", "员工小程序", "Mini"),
+            in_module("/mini/b", "POST", "员工小程序", "Mini"),
+        ],
+        "shop",
+    )
+    .unwrap();
+    let sent = imports(&mock);
+    assert_eq!(sent.len(), 1, "one destination, one import: {} went out", sent.len());
+    assert_eq!(
+        carried(&sent[0])["paths"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["/core/a", "/core/b", "/mini/a", "/mini/b"],
+        "both modules, together"
+    );
+    let kept = answers(SCOPE);
+    assert_eq!(
+        kept.rows.iter().map(|row| row.module.as_str()).collect::<Vec<_>>(),
+        ["core", "员工小程序"],
+        "the answer is remembered for each module that was carried by it"
+    );
+}
+
+/// The answer about a directory that did not exist yet has to outlive the upload that made it: the
+/// next one finds that path in the tree Apifox has now, and lands inside it instead of beside it.
+#[test]
+fn a_directory_the_last_upload_made_is_where_the_next_one_lands() {
+    let first = answered(&[
+        Some(PROJECT),
+        Some(MERGE),
+        Some(MERGE),
+        Some(&["7001"]),
+        Some(&["new"]),
+        Some(&["控制器模型"]),
+        Some(&["2185442"]),
+        Some(GO),
+    ]);
+    listing(&first, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+    let written = answers(SCOPE).text();
+
+    let next = granted_host(SCOPE);
+    wrote(&next, &written);
+    next.answer_next_prompt(Some(&["go"]));
+    let lists = [
+        ("/api/v1/user-projects", LIST),
+        ("/api/v1/api-detail-folders", ENDPOINTS),
+        ("/modules", ONE_MODULE),
+        ("/sprint-branches", MAIN_ONLY),
+    ];
+    let grown = r#"{"data":[{"id":2185441,"name":"宠物店"},
+        {"id":2185442,"name":"后端","children":[{"id":2185443,"name":"公共"},{"id":2185444,"name":"控制器模型"}]}]}"#;
+    next.on_fetch(move |request| {
+        for (part, body) in lists {
+            if request.url.contains(part) {
+                return Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() });
+            }
+        }
+        if request.url.contains("/api-schema-folders") {
+            return Ok(HttpResponse { status: 200, headers: vec![], body: grown.as_bytes().to_vec() });
+        }
+        Ok(counters(1, 0, 0, 0, json!([])))
+    });
+    send(&routes(), "shop").unwrap();
+    let sent = imports(&next).pop().unwrap();
+    assert_eq!(options(&sent)["targetSchemaFolderId"], json!(2185444), "inside the layer, not under its parent");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!(""), "it exists now, so no layer is named");
+}
+
+/// A row may pin the models' folder instead of being asked: a name the tree has is an id,
 /// one it does not is a directory this upload builds under the models' root.
 #[test]
 fn a_row_naming_a_model_folder_the_tree_lacks_builds_it_without_asking() {
-    let rows = r#"[{"enabled":true,"module":"core","folder":"后端/erp","schemaFolder":"新模型"}]"#;
-    let mock = configured(&ASKS, &[("modules", rows)]);
+    let mock = answered(&ASKS);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/erp\"\nschema-folder = \"新模型\"\n");
     listing(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
@@ -739,8 +923,8 @@ fn a_row_naming_a_model_folder_the_tree_lacks_builds_it_without_asking() {
 /// A model folder under a path the tree does have is still an id, so the document names no layer.
 #[test]
 fn a_row_naming_a_model_folder_by_its_path_sends_that_id() {
-    let rows = r#"[{"enabled":true,"module":"core","folder":"后端/erp","schemaFolder":"后端/公共"}]"#;
-    let mock = configured(&ASKS, &[("modules", rows)]);
+    let mock = answered(&ASKS);
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/erp\"\nschema-folder = \"后端/公共\"\n");
     listing(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
@@ -764,12 +948,23 @@ fn a_run_that_makes_both_kinds_of_directory_names_them_apart() {
     );
 }
 
+/// 每次问我 leaves the question open on the page: it is asked once, and the answer goes in the
+/// project's file — where the next upload reads it instead of asking, and where 清除全部重来 takes it
+/// back away.
 #[test]
-fn being_asked_every_time_leaves_the_question_in_place() {
+fn being_asked_every_time_asks_once_and_writes_the_answer() {
     let mock = configured(&ASKS, &[("overwrite", "\"ASK\"")]);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
-    assert_eq!(mock.storage()[&mode(SCOPE)], "AUTO_MERGE", "and the answer is remembered as before");
+    assert_eq!(answers(SCOPE).overwrite, "AUTO_MERGE", "written where a person can read and correct it");
+
+    let before = mock.requests().len();
+    mock.answer_next_prompt(Some(&["go"]));
+    send(&routes(), "shop").unwrap();
+    assert_eq!(mock.requests().len() - before, 1, "so the next upload asks nothing: {:?}", urls(&mock));
+
+    forget_answers(SCOPE).unwrap();
+    assert_eq!(send(&routes(), "shop").unwrap(), "已取消上传。", "and clearing it leaves the question again");
 }
 
 #[test]
@@ -830,8 +1025,7 @@ fn a_list_that_cannot_be_read_leaves_the_id_to_type() {
 
 #[test]
 fn a_refused_permission_is_stopped_at_instead_of_being_asked_around() {
-    let mock = MockHost::install().with_capabilities(&["project.read", "storage", "secrets"]);
-    mock.set_secret("apifox_token", TOKEN);
+    let mock = granted(&[], &[], &["project.read", "storage", "secrets"]);
     for answer in &ASKS {
         mock.answer_next_prompt(*answer);
     }
@@ -840,7 +1034,7 @@ fn a_refused_permission_is_stopped_at_instead_of_being_asked_around() {
     assert!(error.contains("权限"), "said: {error}");
     assert_eq!(mock.opened_permissions(), 1, "and once: the page is where this is fixed");
     assert_eq!(mock.fetches(), 0);
-    assert_eq!(mock.storage().len(), 0, "no half-asked answer was remembered");
+    assert!(!Mapping::written(SCOPE), "no half-asked answer was written to the project");
 }
 
 #[test]
@@ -865,13 +1059,10 @@ fn a_project_id_that_is_not_a_number_is_refused_before_anything_is_sent() {
     assert_eq!(imports(&mock).len(), 0);
 }
 
-/// The answers left behind by a run where the user answered every question, for `scope`.
+/// The answers a run where the user answered everything left in `scope`'s own file.
 fn remembered_for(scope: &str, project: &str, decision: &str) -> MockHost {
-    let mock = MockHost::install().with_capabilities(GRANTED);
-    mock.set_secret("apifox_token", TOKEN);
-    host::storage::set(&chosen(scope), project).unwrap();
-    host::storage::set(&mode(scope), decision).unwrap();
-    host::storage::set(&schema(scope), decision).unwrap();
+    let mock = granted_host(scope);
+    wrote(&mock, &format!("project = \"{project}\"\noverwrite = \"{decision}\"\nschema-overwrite = \"{decision}\"\n"));
     mock.answer_next_prompt(Some(&["go"]));
     mock
 }
@@ -895,8 +1086,9 @@ fn a_project_apifox_refuses_is_not_remembered_for_the_next_upload() {
     let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("No project maintainer privilege"), "said: {error}");
     assert!(error.contains("项目 ID 已清除"), "said: {error}");
-    assert_eq!(host::storage::get(&chosen(SCOPE)).unwrap(), None, "the refused project is not used again");
-    assert!(host::storage::get(&mode(SCOPE)).unwrap().is_some(), "the import mode was not the problem");
+    let kept = answers(SCOPE);
+    assert!(kept.project.value.is_empty(), "the refused project is not used again");
+    assert_eq!(kept.overwrite, "OVERWRITE_EXISTING", "the import mode was not the problem");
 }
 
 #[test]
@@ -905,25 +1097,20 @@ fn a_refused_token_keeps_the_project_remembered() {
     replies_with(&mock, HttpResponse { status: 401, headers: vec![], body: "Unauthorized Error".as_bytes().to_vec() });
     let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("401"), "said: {error}");
-    assert_eq!(
-        host::storage::get(&chosen(SCOPE)).unwrap().as_deref(),
-        Some("1024"),
-        "a 401 is about the token, not the project"
-    );
+    assert_eq!(answers(SCOPE).project.value, "1024", "a 401 is about the token, not the project");
 }
 
 #[test]
 fn forgetting_answers_brings_the_first_question_back() {
     let _mock = remembered("1024", "AUTO_MERGE");
     assert_eq!(
-        forget_answers(SCOPE),
-        "已清除本项目记住的项目 ID、接口导入方式、数据模型导入方式，下次上传会重新问。其它工程的答案不变。"
+        forget_answers(SCOPE).unwrap(),
+        "已清空 .openidea/code2api.toml：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。"
     );
-    assert!(host::storage::keys("").unwrap().is_empty(), "all of them, and nothing else the plugin kept");
+    assert!(!answers(SCOPE).filled(), "every answer is gone, and nothing else the plugin kept");
     // The project question is asked again, and it is a pick this time: the answer meant for the
     // go-ahead is not one of its rows, so it cannot land anywhere but the project.
-    let mock = MockHost::install().with_capabilities(GRANTED);
-    mock.set_secret("apifox_token", TOKEN);
+    let mock = granted_host(SCOPE);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     mock.answer_next_prompt(Some(&["2048"]));
     mock.answer_next_prompt(Some(&["AUTO_MERGE"]));
@@ -934,14 +1121,16 @@ fn forgetting_answers_brings_the_first_question_back() {
     let body: Value = serde_json::from_slice(&imports(&mock).remove(0).body.unwrap()).unwrap();
     assert_eq!(body["options"]["schemaOverwriteBehavior"], "KEEP_EXISTING", "asked again, answered differently");
     assert_eq!(
-        forget_answers(SCOPE),
-        "已清除本项目记住的项目 ID、接口导入方式、数据模型导入方式、每个模块的上传位置，下次上传会重新问。其它工程的答案不变。"
+        forget_answers(SCOPE).unwrap(),
+        "已清空 .openidea/code2api.toml：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。"
     );
-    assert_eq!(forget_answers(SCOPE), "这个项目没有记住过 Apifox 项目 ID 和导入方式，下次上传会照常问。");
+    assert_eq!(forget_answers(SCOPE).unwrap(), ".openidea/code2api.toml 里没有记住任何去处，下次上传会照常问。");
 }
 
+/// A path whose placeholder the rules files could not answer is not uploaded and not filed somewhere
+/// guessed: it is left out of the document and counted in the answer.
 #[test]
-fn a_path_that_was_never_answered_is_left_out_and_said_so() {
+fn a_path_with_an_unresolved_placeholder_is_left_out_and_said_so() {
     let mock = answered(&ASKS);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     let mut some = routes();
@@ -1024,7 +1213,8 @@ fn the_token_appears_in_the_one_header_it_belongs_to() {
         "and in exactly one header: {:?}",
         sent.headers
     );
-    assert_eq!(mock.storage().values().filter(|value| value.contains(TOKEN)).count(), 0, "and never remembered");
+    let written = host::project_of(SCOPE).unwrap().read_file(PATH).unwrap();
+    assert!(!written.contains(TOKEN), "and never written into the project's own file: {written}");
 }
 
 #[test]
@@ -1077,7 +1267,8 @@ fn the_token_check_reads_the_account_and_leaves_the_token_where_it_belongs() {
     mock.on_fetch(move |_| Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() }));
     assert_eq!(
         check(SCOPE).unwrap(),
-        "令牌有效：狐哥。本项目还没有选择 Apifox 项目：用「code2api: 选择上传到哪个 Apifox 项目」，或上传时选。"
+        "令牌有效：狐哥。本项目还没有选择 Apifox 项目：用「code2api: 选择上传到哪个 Apifox 项目」，或上传时选。\
+         上传的去处记在 .openidea/code2api.toml 里，可以直接改，删掉就是重新问。"
     );
     let sent = mock.requests().remove(0);
     assert_eq!(sent.method, "GET");
@@ -1132,7 +1323,11 @@ fn a_check_says_the_chosen_project_by_name_when_apifox_lists_it() {
         };
         Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() })
     });
-    assert_eq!(check(SCOPE).unwrap(), "令牌有效：狐哥。本项目上传到「演示项目」(2048)，可以访问。");
+    assert_eq!(
+        check(SCOPE).unwrap(),
+        "令牌有效：狐哥。本项目上传到「演示项目」(2048)，可以访问。\
+         上传的去处记在 .openidea/code2api.toml 里，可以直接改，删掉就是重新问。"
+    );
 }
 
 #[test]

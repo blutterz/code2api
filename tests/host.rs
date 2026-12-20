@@ -117,7 +117,13 @@ const IMPORTED: &str =
 
 #[test]
 fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
-    let mock = MockHost::install().with_capabilities(&["project.read", "storage", "secrets", "net:api.apifox.com"]);
+    let mock = MockHost::install().with_capabilities(&[
+        "project.read",
+        "project.write",
+        "storage",
+        "secrets",
+        "net:api.apifox.com",
+    ]);
     mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
     mock.add_file("core/src/main/java/com/shop/SupplierController.java", SUPPLIER);
     mock.set_secret("apifox_token", "tok-1");

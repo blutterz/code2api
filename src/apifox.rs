@@ -3,12 +3,14 @@
 //! The token never passes through here. The request carries the literal `{{secret:apifox_token}}`
 //! and the host substitutes it on the way out, so no path in this plugin can print or store it.
 
+use crate::mapping::{self, Cell, Mapping, Row};
 use crate::openapi::Built;
 use crate::resolve::module_of;
 use crate::route::Route;
 use openidea_plugin::{Error, HttpRequest, HttpResponse, PickItem, host};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::{Cell as Flag, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where Apifox's open API lives, unless the settings name another one.
@@ -125,9 +127,10 @@ impl Outcome {
         self.errors.extend(other.errors.iter().cloned());
     }
 
-    /// The counters of one import answer, or the reason the answer cannot be read. `scope` is the
-    /// opened project, whose remembered project id is dropped when it cannot be written to.
-    fn read(response: &HttpResponse, scope: &str) -> Result<Self, Error> {
+    /// The counters of one import answer, or the reason the answer cannot be read. A project this
+    /// token cannot write to is not worth keeping: `read` drops it from the project's file so the
+    /// next upload picks another one.
+    fn read(response: &HttpResponse, settings: &Settings, project: &str) -> Result<Self, Error> {
         let text = response.text();
         if !matches!(response.status, 200..=299) {
             let said = refused(response);
@@ -136,10 +139,8 @@ impl Outcome {
             if said.contains("版本号") && said.contains("失效") {
                 hint.push_str("（Apifox 的开放 API 版本号变了，插件需要跟上）");
             }
-            // A project this token cannot write to is not worth keeping: remembered, it would make
-            // every later upload fail the same way.
-            if refused_project(response.status, &said) && forget_project(scope) {
-                hint.push_str("（本项目记住的项目 ID 已清除，下次上传会重新选）");
+            if refused_project(response.status, &said) && settings.forget_project(project) {
+                hint.push_str(&format!("（{} 里记住的项目 ID 已清除，下次上传会重新选）", mapping::PATH));
             }
             return Err(Error::Failed(format!("Apifox 返回 {}：{said}{hint}", response.status)));
         }
@@ -201,21 +202,6 @@ struct Batch {
     built: Built,
 }
 
-/// Which part of the upload a line speaks for: the modules it carried and the project they reached.
-/// Batches can share a project and differ only by folder, so both are said.
-fn batch_label(scope: &str, target: &Target, modules: &BTreeSet<&str>) -> String {
-    let named = match modules.len() {
-        1 => modules.iter().next().copied().filter(|m| !m.is_empty()).unwrap_or("（根模块）").to_string(),
-        n => format!("{n} 个模块"),
-    };
-    let place = &target.place;
-    let mut out = format!("{named} → {}", project_label(scope, &place.project));
-    if !place.named.endpoint.is_empty() {
-        out.push_str(&format!("，目录「{}」", place.said(Which::Endpoint)));
-    }
-    out
-}
-
 /// Uploads `routes` as one import per Apifox target, asking the questions the settings left open, and
 /// answers the line to show when it finished. `build` turns the routes and the two folders into the
 /// document: the caller owns the parsed project, this module only sends what it is handed.
@@ -230,18 +216,18 @@ pub fn upload(
         return Ok("这个范围内没有扫描到接口。".to_string());
     }
     ensure_token()?;
-    let settings = Settings::read();
+    let settings = Settings::read(scope)?;
     settings.usable()?;
     let task = host::begin_task("上传接口到 Apifox", true);
-    let Some(answers) = settings.answers(scope)? else {
+    let Some(answers) = settings.answers()? else {
         return Ok("已取消上传。".to_string());
     };
-    if let Some(said) = settings.unmapped(scope, routes, &answers)? {
+    if let Some(said) = settings.unmapped(routes, &answers)? {
         return Ok(said);
     }
     // One document per target: the data models a batch names travel with it, so a module that
     // belongs to another Apifox project never files this one's types in it either.
-    let Some((groups, unreadable)) = settings.groups(scope, routes, &answers)? else {
+    let Some((groups, unreadable)) = settings.groups(routes, &answers)? else {
         return Ok("已取消上传。".to_string());
     };
     let batches: Vec<Batch> = groups
@@ -249,7 +235,7 @@ pub fn upload(
         .map(|(target, list)| {
             let modules = list.iter().map(|r| r.module.as_str()).collect::<BTreeSet<_>>();
             let built = build(&list, &target.place.folder, &target.place.models_folder);
-            Batch { label: batch_label(scope, &target, &modules), routes: list.len(), target, built }
+            Batch { label: settings.batch_label(&target, &modules), routes: list.len(), target, built }
         })
         .collect();
     let steps = 3 + batches.len() as u32;
@@ -267,7 +253,7 @@ pub fn upload(
         if total > 1 {
             task.report(3 + index as u32, Some(steps), Some(&format!("导入第 {} / {} 批", index + 1, total)));
         }
-        let outcome = match settings.import_once(&batch.built.doc, &batch.target, scope) {
+        let outcome = match settings.import_once(&batch.built.doc, &batch.target) {
             Ok(outcome) => outcome,
             // The host drops an in-flight request once the task's cancel button is pressed.
             Err(Error::Cancelled) => return Ok("已取消上传。".to_string()),
@@ -302,6 +288,9 @@ pub fn upload(
     if notes > 0 {
         line.push_str(&format!("；{notes} 个类型没能完全展开"));
     }
+    if settings.unwritten.get() {
+        line.push_str(&format!("；这次选好的去处没写进 {}（没给写工程文件的权限），下次上传会重新问", mapping::PATH));
+    }
     if !partial && done.ok() {
         Ok(line)
     } else {
@@ -326,7 +315,7 @@ fn ensure_token() -> Result<(), Error> {
 /// Apifox project be reached with it? Two small reads, and nothing is written either way.
 pub fn check(scope: &str) -> Result<String, Error> {
     ensure_token()?;
-    let settings = Settings::read();
+    let settings = Settings::read(scope)?;
     settings.usable()?;
     let me = settings.get("/api/v1/current-user", None)?;
     let named = ["name", "nickname"]
@@ -337,9 +326,9 @@ pub fn check(scope: &str) -> Result<String, Error> {
         Some(name) => format!("令牌有效：{}。", name.trim()),
         None => "令牌有效：Apifox 认这个令牌。".to_string(),
     };
-    // The chosen project lives in the plugin's own store, which the settings page cannot show, so
-    // this command is also where the answer for this project is visible.
-    match remembered(&project_key(scope)) {
+    // The project the answers name is the one thing a person wants confirmed before an upload, and
+    // this command is where it is read out — the file it is written in says the same, in an id.
+    match settings.chosen() {
         Some(id) if looks_like_id(&id) => {
             settings.get(&format!("/api/v1/projects/{id}/settings"), Some(&id))?;
             let name = settings
@@ -348,34 +337,51 @@ pub fn check(scope: &str) -> Result<String, Error> {
                 .and_then(|rows| rows.into_iter().find(|row| row.id == id).and_then(|row| row.name));
             line.push_str(&match name {
                 Some(name) => format!("本项目上传到「{name}」({id})，可以访问。"),
-                None => format!("项目 {} 也可以访问。", project_label(scope, &id)),
+                None => format!("项目 {} 也可以访问。", settings.project_label(&id)),
             });
         }
         _ => line.push_str("本项目还没有选择 Apifox 项目：用「code2api: 选择上传到哪个 Apifox 项目」，或上传时选。"),
     }
+    line.push_str(&format!("上传的去处记在 {} 里，可以直接改，删掉就是重新问。", mapping::PATH));
     Ok(line)
 }
 
 /// Which Apifox project this workspace uploads to.
 pub fn choose_project(scope: &str) -> Result<String, Error> {
     ensure_token()?;
-    let settings = Settings::read();
+    let settings = Settings::read(scope)?;
     settings.usable()?;
-    let before = remembered(&project_key(scope));
-    let chosen = settings.pick_project(scope, before.as_deref())?;
+    let before = settings.chosen();
+    let chosen = settings.pick_project(before.as_deref())?;
     Ok(match chosen {
-        Some(id) => format!("本项目的接口上传到 Apifox 项目 {}。", project_label(scope, &id)),
+        Some(id) => format!("本项目的接口上传到 Apifox 项目 {}。", settings.project_label(&id)),
         None => match before {
-            Some(id) => format!("未更改，本项目仍上传到 Apifox 项目 {}。", project_label(scope, &id)),
+            Some(id) => format!("未更改，本项目仍上传到 Apifox 项目 {}。", settings.project_label(&id)),
             None => "没有选择项目：上传时会再问。".to_string(),
         },
     })
 }
 
-/// What the settings page says. Nothing is required: a server left at 公网 SaaS is the public one, an
-/// empty import mode leaves that question in the upload, and an empty module table sends every
-/// controller to the one project and folder the answers name — which is all a first run needs.
-#[derive(Clone, Debug, Default)]
+/// Opens the project's answer file, writing the blank one first when there is none: the answers are
+/// only editable if a person can find them. Needs `project.write` to create it, not to read it.
+pub fn open_mapping(scope: &str) -> Result<String, Error> {
+    let fresh = !Mapping::written(scope);
+    if fresh {
+        Mapping::default().store(scope)?;
+    }
+    let path = format!("{scope}/{}", mapping::PATH);
+    host::open_location(&path, 0, 0).map_err(|error| Error::Failed(format!("打开 {path} 失败：{error}")))?;
+    Ok(match fresh {
+        true => format!("这个工程还没写过去处：新建了空的 {}，也可以什么都不填、上传时选。", mapping::PATH),
+        false => format!("已打开 {}：改完直接上传就按改后的走。", mapping::PATH),
+    })
+}
+
+/// What the settings page says, over the project's own answer file. Nothing is required: a server left
+/// at 公网 SaaS is the public one, an empty import mode leaves that question in the upload, and a
+/// project with no `.openidea/code2api.toml` yet sends every controller to the one target the answers
+/// name — which is all a first run needs.
+#[derive(Debug, Default)]
 struct Settings {
     base: String,
     /// The address written for a private deployment when it is not one that can be used. Such a
@@ -390,49 +396,24 @@ struct Settings {
     schema_mode: Option<Decision>,
     /// 接口位置改变时: whether an endpoint whose path moved follows it into its new directory.
     moved: Option<bool>,
-    /// 「代码模块与 Apifox 项目的对应关系」, in the order the page lists its rows.
-    rows: Vec<ModuleRow>,
-}
-
-/// One row of that table. An empty cell follows the setting above it, so a row only has to say what
-/// makes this module different. The IDs are what the import API takes: `moduleId`, a schema folder,
-/// a branch — Apifox has no way to name those in the document itself.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct ModuleRow {
-    /// Switched off: the module follows the rows above it instead of this one.
-    #[serde(default = "every_row")]
-    enabled: bool,
-    /// The code module (`eairp-api`, `common/common-all`) or a controller's `@module` name. Empty:
-    /// the row speaks for every module the table does not name.
-    module: String,
-    /// Apifox 项目 ID.
-    project: String,
-    /// Apifox 模块 ID.
-    apifox_module: String,
-    /// 接口导入到: the folder path the controllers hang under.
-    folder: String,
-    /// 数据模型导入到: the schema folder's ID.
-    schema_folder: String,
-    /// 分支/版本: the branch ID; empty is the main branch.
-    branch: String,
-}
-
-/// A row written before the 启用 column existed is a row the user added: it counts.
-fn every_row() -> bool {
-    true
-}
-
-impl ModuleRow {
-    /// Whether this row speaks for a module: its own name, or a module above it in the tree, so
-    /// `common` covers `common/common-all`. An empty name is the table's fallback row.
-    fn covers(&self, module: &str) -> bool {
-        self.module.is_empty() || self.module == module || module.starts_with(&format!("{}/", self.module))
-    }
+    /// The opened project's root, which the answer file is read and written under.
+    scope: String,
+    /// What this project uploads where — the settings' table's replacement, and the old
+    /// remembered-answer store's. `RefCell` because an answer is written the moment it is given,
+    /// while the questions themselves are asked from `&self`.
+    map: RefCell<Mapping>,
+    /// Whether an answer failed to reach the file: reported once at the end, since an upload that
+    /// worked should not stop over a memory the next one will have to re-ask.
+    unwritten: Flag<bool>,
+    /// Whether `storage` still holds answers this project has not moved into its file yet. Dropped
+    /// with the first answer that is written down, so the file becomes the only memory.
+    legacy: Flag<bool>,
 }
 
 impl Settings {
-    fn read() -> Self {
+    /// Reads the page, then the project's file over it. A file the plugin cannot parse stops the run:
+    /// the answers in it would otherwise be overwritten by ones asked again.
+    fn read(scope: &str) -> Result<Self, Error> {
         let url = trimmed("baseUrl");
         let private = host::setting_string("server").as_deref() == Some("private");
         let (base, unusable) = match (private, server_of(&url)) {
@@ -440,7 +421,9 @@ impl Settings {
             (true, None) => (SAAS.to_string(), Some(url.clone())),
             (false, _) => (SAAS.to_string(), None),
         };
-        Self {
+        let mut map = mapping::Mapping::load(scope)?;
+        let legacy = seed_legacy(&mut map, scope);
+        Ok(Self {
             base,
             unusable,
             folder: trimmed("folder").trim_matches('/').to_string(),
@@ -453,8 +436,35 @@ impl Settings {
                 // field means: an endpoint that changed path stays where it is in Apifox.
                 _ => Some(false),
             },
-            rows: read_rows(),
+            scope: scope.to_string(),
+            map: RefCell::new(map),
+            unwritten: Flag::new(false),
+            legacy: Flag::new(legacy),
+        })
+    }
+
+    /// The row that answers for a module: the most specific one that covers it.
+    fn row_for(&self, module: &str) -> Option<Row> {
+        self.map.borrow().row_for(module).cloned()
+    }
+
+    /// Writes an answer down, and remembers it did not land rather than failing an upload over it.
+    /// Once the file holds the answers, the old store has nothing left to say.
+    fn record<T>(&self, answer: impl FnOnce(&mut Mapping) -> T) -> T {
+        let answered = answer(&mut self.map.borrow_mut());
+        match self.map.borrow().store(&self.scope) {
+            Ok(()) if self.legacy.take() => {
+                forget_legacy(&self.scope);
+            }
+            Ok(()) => {}
+            Err(error) => {
+                if refused_permission(&error) {
+                    let _ = host::open_permissions();
+                }
+                self.unwritten.set(true);
+            }
         }
+        answered
     }
 
     /// Stops before a question is asked when the server the settings name cannot be reached.
@@ -473,88 +483,102 @@ impl Settings {
         )))
     }
 
-    /// The row that answers for a module: the most specific one that covers it.
-    fn row_for(&self, module: &str) -> Option<&ModuleRow> {
-        self.rows.iter().filter(|row| row.enabled && row.covers(module)).max_by_key(|row| row.module.chars().count())
-    }
-
     /// Routes grouped by where they go, in the order they first appear: one import per distinct
     /// target, so a project with three mapped modules files three documents rather than one mixed.
     /// The second half of the answer says whether a target list could not be read. `Ok(None)` is a
     /// question the user dismissed, which stops the upload.
-    fn groups(&self, scope: &str, routes: &[Route], answers: &Answers) -> Result<Option<(Vec<Group>, bool)>, Error> {
+    fn groups(&self, routes: &[Route], answers: &Answers) -> Result<Option<(Vec<Group>, bool)>, Error> {
         let mut lists = Lists::new(self, &answers.project);
-        let mut saved = placements(scope);
         let mut groups: Vec<Group> = Vec::new();
-        let mut settled: BTreeSet<String> = BTreeSet::new();
+        // Where a module goes is decided once per upload. Asking writes the answer into the project's
+        // file, and the row just written reads back as a placement of its own — a folder to build
+        // beside versus the id Apifox gave it — so re-deriving it for a module's later routes would
+        // send half of one controller's interfaces in a separate import.
+        let mut placed: BTreeMap<&str, Target> = BTreeMap::new();
         for route in routes {
-            let target =
-                match groups.iter().find(|(_, list)| list.first().is_some_and(|seen| seen.module == route.module)) {
-                    // A module already placed travels as one batch: the questions are asked per module.
-                    Some((target, _)) => Target::of(target.place.clone(), answers),
-                    None => {
-                        let mut place = self.pinned(&route.module, &saved, answers, &mut lists);
-                        // A module this project already answered for goes where it was answered, even when
-                        // the answer was the root: re-reading the lists to ask the same question again
-                        // would be the cost of an upload that changed nothing.
-                        let known = saved.get(&route.module).is_some_and(|place| place.project == answers.project);
-                        if !known && !place.placed() {
-                            place = match lists.asked.clone() {
+            let target = match placed.get(route.module.as_str()) {
+                Some(target) => target.clone(),
+                None => {
+                    let place = self.pinned(&route.module, answers, &mut lists);
+                    // A module the project's file has a row of its own for goes where that row
+                    // says, even when the row says nothing: that row is the answer 根目录, and
+                    // re-asking it would be the cost of an upload that changed nothing.
+                    let place = match self.answered(&route.module) {
+                        true => place,
+                        false => {
+                            let asked = match lists.asked.clone() {
                                 Some(asked) => asked,
                                 None => match lists.pick(&route.module, &place)? {
                                     Some(picked) => picked,
                                     None => return Ok(None),
                                 },
                             };
-                            lists.asked = Some(place.clone());
+                            lists.asked = Some(asked.clone());
+                            // Written down as soon as it is given: an upload stopped at the
+                            // confirm still leaves its answers for the next one.
+                            self.settle(&route.module, &asked);
+                            asked
                         }
-                        if saved.get(&route.module) != Some(&place) {
-                            settled.insert(route.module.clone());
-                            saved.insert(route.module.clone(), place.clone());
-                        }
-                        Target::of(place, answers)
-                    }
-                };
+                    };
+                    let target = Target::of(place, answers);
+                    placed.insert(route.module.as_str(), target.clone());
+                    target
+                }
+            };
             match groups.iter_mut().find(|(seen, _)| *seen == target) {
                 Some((_, list)) => list.push(route.clone()),
                 None => groups.push((target, vec![route.clone()])),
             }
         }
-        if !settled.is_empty() {
-            remember_placements(scope, &saved);
-        }
         Ok(Some((groups, lists.partial)))
     }
 
-    /// What the settings pin for a module, over what this project answered for it the last time it was
-    /// uploaded. A row's cells may be ids or names: a name is read against Apifox's lists, so the table
-    /// can be written in words and still send the numbers the import wants.
-    fn pinned(
-        &self,
-        module: &str,
-        saved: &BTreeMap<String, Placement>,
-        answers: &Answers,
-        lists: &mut Lists,
-    ) -> Placement {
-        let mut place = saved.get(module).filter(|place| place.project == answers.project).cloned().unwrap_or_default();
-        place.project = answers.project.clone();
+    /// Whether this project already answered for a module: a row naming the module itself. A row that
+    /// names another Apifox project is part of that answer, not a new question — it was written to
+    /// send this module somewhere else. A row covering it from a parent module pins a destination
+    /// without claiming to have answered the rest.
+    fn answered(&self, module: &str) -> bool {
+        self.map.borrow().rows.iter().any(|row| row.enabled && row.module == module)
+    }
+
+    /// Writes where a module goes into its own row, leaving a cell someone filled in alone: the row
+    /// is the memory, and the file is where a person can read and correct it.
+    fn settle(&self, module: &str, place: &Placement) {
+        let place = place.clone();
+        self.record(|map| {
+            let project = map.project.clone();
+            pin(map.row_mut(module), &project, &place);
+        });
+    }
+
+    /// What the project's file pins for a module, over the answers the upload was given. A cell
+    /// written as an id is used as it stands — the comment beside it is the name it was read as — so a
+    /// module that is already placed reads no list at all. A cell written in words is looked up in
+    /// Apifox's tree, which is what lets the file be written without hunting for numbers.
+    fn pinned(&self, module: &str, answers: &Answers, lists: &mut Lists) -> Placement {
+        let mut place = Placement { project: answers.project.clone(), ..Default::default() };
         let row = self.row_for(module);
         let number = |cell: &str| looks_like_id(cell.trim()).then(|| cell.trim().parse::<u64>().ok()).flatten();
-        if let Some(id) = row.and_then(|row| number(&row.project)) {
+        let given = |cell: &Cell, which: Which, lists: &mut Lists| match number(&cell.value) {
+            Some(id) => Some((id, cell.named.clone())),
+            None => lists.resolve(cell.value.trim(), which),
+        };
+        if let Some(id) = row.as_ref().and_then(|row| number(&row.project.value)) {
             place.project = id.to_string();
         }
-        // 「接口导入到」 is the table's fallback: a row that names a folder wins over it, and it wins
+        // 接口导入到 is the page's fallback: a row that names a folder wins over it, and it wins
         // over the question — a person who wrote a directory meant that one.
-        let folder = row
-            .map(|row| row.folder.trim().to_string())
-            .filter(|cell| !cell.is_empty())
-            .unwrap_or_else(|| self.folder.clone());
-        if !folder.is_empty() {
-            let folder = folder.trim_matches('/');
-            match lists.resolve(folder, Which::Endpoint) {
-                Some((id, named)) => {
+        let folder = row.as_ref().map(|row| row.folder.clone()).unwrap_or_default();
+        let named = match folder.value.trim().is_empty() {
+            true => self.folder.clone(),
+            false => folder.value.clone(),
+        };
+        if !named.trim().is_empty() {
+            let named = named.trim().trim_matches('/').to_string();
+            match given(&folder, Which::Endpoint, lists) {
+                Some((id, path)) => {
                     place.endpoint = Some(id);
-                    place.named.endpoint = named;
+                    place.named.endpoint = path;
                     // The id says where the batch goes; the document needs no path beside it, and one
                     // would be read as a directory under it.
                     place.folder = String::new();
@@ -564,46 +588,48 @@ impl Settings {
                 // it, from the project's root.
                 None => {
                     place.endpoint = None;
-                    place.folder = folder.to_string();
-                    place.named.endpoint = folder.to_string();
+                    place.folder = named.clone();
+                    place.named.endpoint = named;
                 }
             }
         }
         // 数据模型导入到 has no project-wide default beside it: a row either names a model folder or
         // leaves the question to the upload. The same two answers as the interfaces above.
-        if let Some(cell) = row.map(|row| row.schema_folder.trim().trim_matches('/')).filter(|cell| !cell.is_empty()) {
-            match lists.resolve(cell, Which::Schema) {
-                Some((id, named)) => {
+        let models = row.as_ref().map(|row| row.schema_folder.clone()).unwrap_or_default();
+        let cell = models.value.trim().trim_matches('/').to_string();
+        if !cell.is_empty() {
+            match given(&models, Which::Schema, lists) {
+                Some((id, path)) => {
                     place.schema = Some(id);
-                    place.named.schema = named;
+                    place.named.schema = path;
                     place.models_folder = String::new();
                 }
                 None => {
                     place.schema = None;
-                    place.models_folder = cell.to_string();
-                    place.named.schema = cell.to_string();
+                    place.models_folder = cell.clone();
+                    place.named.schema = cell;
                 }
             }
         }
         if let Some(row) = row {
-            for (cell, which) in [(&row.apifox_module, Which::Module), (&row.branch, Which::Branch)] {
-                let Some((id, named)) = lists.resolve(cell, which) else { continue };
+            for (cell, which) in [(row.apifox_module, Which::Module), (row.branch, Which::Branch)] {
+                let Some((id, path)) = given(&cell, which, lists) else { continue };
                 match which {
                     Which::Module => place.module = Some(id),
                     _ => place.branch = Some(id),
                 }
-                place.named.set(which, named);
+                place.named.set(which, path);
             }
         }
         place
     }
 
-    /// A module the source named with `@module` that the table has no row for is not a decision this
-    /// plugin can make: its interfaces would land in the default project, which is what the tag was
-    /// written to avoid. `Some(text)` stops the upload with the answer to show instead. The plugin
-    /// cannot write settings, so adding the row is the user's to do.
-    fn unmapped(&self, scope: &str, routes: &[Route], answers: &Answers) -> Result<Option<String>, Error> {
-        if self.rows.is_empty() {
+    /// A module the source named with `@module` that no row covers is not a decision this plugin can
+    /// make: its interfaces would land in the default project, which is what the tag was written to
+    /// avoid. `Some(text)` stops the upload with the answer to show instead. The rows are the
+    /// project's own file, so this can offer to write them — where to put them is still the user's.
+    fn unmapped(&self, routes: &[Route], answers: &Answers) -> Result<Option<String>, Error> {
+        if self.map.borrow().rows.is_empty() {
             return Ok(None);
         }
         let loose: Vec<&str> = routes
@@ -619,14 +645,26 @@ impl Settings {
         let named = loose.iter().map(|m| format!("「{m}」")).collect::<Vec<_>>().join("、");
         let items = [
             PickItem::new("default", "本次和其它接口一起上传")
-                .description(&format!("进入 {}；已存在的对应关系不变", project_label(scope, &answers.project))),
-            PickItem::new("settings", "打开设置页加对应关系")
-                .description("在「代码模块与 Apifox 项目的对应关系」里各加一行，本次上传停下"),
+                .description(&format!("进入 {}；已写好的对应关系不变", self.project_label(&answers.project))),
+            PickItem::new("rows", &format!("在 {} 里各加一行", mapping::PATH))
+                .description("插件补上空的对应关系行并打开这个文件，本次上传停下"),
         ];
         Ok(match host::pick(&format!("{named}还没有对应的 Apifox 模块"), &items)?.as_deref() {
-            Some("settings") => {
-                let _ = host::open_settings(Some(PAGE));
-                Some(format!("已打开 Code2Api 设置页：为 {named} 补上对应关系，然后重新上传。"))
+            Some("rows") => {
+                self.record(|map| {
+                    for module in &loose {
+                        map.row_mut(module);
+                    }
+                });
+                let _ = host::open_location(&format!("{}/{}", self.scope, mapping::PATH), 0, 0);
+                Some(format!(
+                    "已在 {} 里为 {named} 各加一行并打开了这个文件：写上各自的去处，然后重新上传。{}",
+                    mapping::PATH,
+                    match self.unwritten.get() {
+                        true => "（没有写工程文件的权限：文件里没有这几行，在权限页允许后重试。）",
+                        false => "",
+                    }
+                ))
             }
             None => Some("已取消上传。".to_string()),
             _ => None,
@@ -635,17 +673,17 @@ impl Settings {
 
     /// What this upload does: which Apifox project by default, and how what already exists is
     /// treated. `Ok(None)` is a dismissed question.
-    fn answers(&self, scope: &str) -> Result<Option<Answers>, Error> {
-        let Some(project) = self.project(scope)? else {
+    fn answers(&self) -> Result<Option<Answers>, Error> {
+        let Some(project) = self.project()? else {
             return Ok(None);
         };
-        let Some(decision) = self.decision(scope)? else {
+        let Some(decision) = self.decision()? else {
             return Ok(None);
         };
-        let Some(schema_decision) = self.schema_decision(scope)? else {
+        let Some(schema_decision) = self.schema_decision()? else {
             return Ok(None);
         };
-        let Some(moved) = self.moved(scope)? else {
+        let Some(moved) = self.moved()? else {
             return Ok(None);
         };
         Ok(Some(Answers { project, decision, schema_decision, moved }))
@@ -673,7 +711,7 @@ impl Settings {
         }
         asked.push_str("\n每个控制器在所选目录下各建一层。");
         if unreadable {
-            asked.push_str("\nApifox 的目录列表没读到：上面的目录按设置页写的算。");
+            asked.push_str("\nApifox 的目录列表没读到：上面的目录按设置页或工程文件里写的名字算。");
         }
         let first = &first.target;
         asked.push_str(&format!(
@@ -689,28 +727,83 @@ impl Settings {
         host::confirm("上传到 Apifox", &asked)
     }
 
-    /// Which project to import into: the one chosen for this project before, else picked from
-    /// Apifox's list and remembered.
-    fn project(&self, scope: &str) -> Result<Option<String>, Error> {
-        if let Some(saved) = remembered(&project_key(scope)).filter(|id| looks_like_id(id)) {
+    /// Which project to import into: the one this project's file names, else picked from Apifox's list
+    /// and written down.
+    fn project(&self) -> Result<Option<String>, Error> {
+        if let Some(saved) = self.chosen().filter(|id| looks_like_id(id)) {
             return Ok(Some(saved));
         }
-        self.pick_project(scope, None)
+        self.pick_project(None)
     }
 
-    /// The list of projects this token reaches, in a quick pick you can type into. Chosen ids are
-    /// remembered for `scope` only; `current` is what this project answered last time, said in the
-    /// title. A list that cannot be read leaves the id to type, since an upload should not stop
-    /// because one small call failed — except when it failed on a permission, which no typed id can
-    /// work around. `Ok(None)` is a dismissed question, which stops the upload.
-    fn pick_project(&self, scope: &str, current: Option<&str>) -> Result<Option<String>, Error> {
+    /// The Apifox project the file answers with — an id, or a name someone wrote there.
+    fn chosen(&self) -> Option<String> {
+        let value = self.map.borrow().project.value.clone();
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// A project id as it should be said to a person: with its name when the file carries one beside
+    /// the id, alone when it does not — a name belongs to one project, and saying it for another would
+    /// be a lie.
+    fn project_label(&self, id: &str) -> String {
+        let map = self.map.borrow();
+        match &map.project {
+            Cell { value, named } if value == id && !named.trim().is_empty() => format!("「{named}」({id})"),
+            _ => id.to_string(),
+        }
+    }
+
+    /// Which part of the upload a line speaks for: the modules it carried and the project they
+    /// reached. Batches can share a project and differ only by folder, so both are said.
+    fn batch_label(&self, target: &Target, modules: &BTreeSet<&str>) -> String {
+        // Named, not counted: a batch that carries two modules should say which, so an answer that
+        // merged them by accident is readable in the go-ahead rather than only after the import.
+        let named = modules.iter().filter(|module| !module.is_empty()).copied().collect::<Vec<_>>().join("、");
+        let named = match named.is_empty() {
+            true => "（根模块）".to_string(),
+            false => named,
+        };
+        let place = &target.place;
+        let mut out = format!("{named} → {}", self.project_label(&place.project));
+        if !place.named.endpoint.is_empty() {
+            out.push_str(&format!("，目录「{}」", place.said(Which::Endpoint)));
+        }
+        out
+    }
+
+    /// Drops an Apifox project the import refused to write, from the file's own answer and from every
+    /// row that named it. `true` is a project that was there to drop.
+    fn forget_project(&self, id: &str) -> bool {
+        let named = {
+            let map = self.map.borrow();
+            map.project.value == id || map.rows.iter().any(|row| row.project.value == id)
+        };
+        if !named || id.is_empty() {
+            return false;
+        }
+        self.record(|map| {
+            for cell in std::iter::once(&mut map.project).chain(map.rows.iter_mut().map(|row| &mut row.project)) {
+                if cell.value == id {
+                    *cell = Cell::default();
+                }
+            }
+        });
+        true
+    }
+
+    /// The list of projects this token reaches, in a quick pick you can type into. The chosen id is
+    /// written to this project's file; `current` is what it named last time, said in the title. A list
+    /// that cannot be read leaves the id to type, since an upload should not stop because one small
+    /// call failed — except when it failed on a permission, which no typed id can work around.
+    /// `Ok(None)` is a dismissed question, which stops the upload.
+    fn pick_project(&self, current: Option<&str>) -> Result<Option<String>, Error> {
         let listed = match self.list_projects() {
             Ok(rows) => rows,
             Err(error) if refused_permission(&error) => return Err(error),
             Err(_) => Vec::new(),
         };
         if listed.is_empty() {
-            return self.type_project_id(scope, current);
+            return self.type_project_id(current);
         }
         let title = match current {
             Some(id) => format!("上传到哪个 Apifox 项目（当前 {id}）"),
@@ -720,24 +813,21 @@ impl Settings {
         let Some(chosen) = host::pick(&title, &items)? else {
             return Ok(None);
         };
-        remember(&project_key(scope), &chosen);
-        // The list is the only place the name is read from; keeping it says which project an
-        // upload is about, where a bare id would not.
-        match listed.iter().find(|row| row.id == chosen).and_then(|row| row.name.as_deref()) {
-            Some(name) if !name.trim().is_empty() => remember(&name_key(scope), name.trim()),
-            _ => {
-                forget(&name_key(scope));
-            }
-        }
+        // The list is the only place the name is read from; writing it beside the id says which
+        // project an upload is about, where a bare number in the file would not.
+        let named =
+            listed.iter().find(|row| row.id == chosen).and_then(|row| row.name.as_deref()).unwrap_or_default().trim();
+        let named = named.to_string();
+        self.record(|map| map.project.set(&chosen, &named));
         Ok(Some(chosen))
     }
 
     /// The fallback: type an id, as before the list existed. Says why it is asking.
-    fn type_project_id(&self, scope: &str, current: Option<&str>) -> Result<Option<String>, Error> {
+    fn type_project_id(&self, current: Option<&str>) -> Result<Option<String>, Error> {
         let mut title = "Apifox 项目 ID（在网页版的项目设置里可以看到）".to_string();
         title.push_str(&match current {
             Some(id) => format!("，当前是 {id}，回车沿用"),
-            None => "，选一次之后记住".to_string(),
+            None => "，写进对应关系文件，下次不再问".to_string(),
         });
         let Some(answer) = host::input(&title, current)? else {
             return Ok(None);
@@ -746,45 +836,54 @@ impl Settings {
         if !looks_like_id(&answer) {
             return Err(Error::Invalid(format!("{answer:?} 不是项目 ID：项目 ID 只有数字")));
         }
-        let changed = remembered(&project_key(scope)).as_deref() != Some(answer.as_str());
-        remember(&project_key(scope), &answer);
-        if changed {
-            // A typed id says nothing about its name; an old one would name the wrong project.
-            forget(&name_key(scope));
-        }
+        // A typed id says nothing about its name; an old one would name the wrong project.
+        self.record(|map| map.project.set(&answer, ""));
         Ok(Some(answer))
     }
 
-    /// How an endpoint that already exists is treated: the mode the settings name, else the
-    /// remembered choice, else asked once and remembered after.
-    fn decision(&self, scope: &str) -> Result<Option<Decision>, Error> {
-        self.ask_decision("已存在的接口如何处理", self.mode, &decision_key(scope), Decision::detail)
+    /// How an endpoint that already exists is treated: the mode the settings name, else the answer
+    /// this project wrote down, else asked once and written back.
+    fn decision(&self) -> Result<Option<Decision>, Error> {
+        self.ask(
+            "已存在的接口如何处理",
+            self.mode,
+            Decision::detail,
+            |map| map.overwrite.clone(),
+            |map, id| map.overwrite = id,
+        )
     }
 
     /// The same for a data model that already exists. Asked apart because a model is where someone
     /// who cannot edit the source adds a field or an example, and losing those to an overwrite is the
     /// complaint a merge does answer.
-    fn schema_decision(&self, scope: &str) -> Result<Option<Decision>, Error> {
-        self.ask_decision("已存在的数据模型如何处理", self.schema_mode, &schema_key(scope), Decision::model_detail)
+    fn schema_decision(&self) -> Result<Option<Decision>, Error> {
+        self.ask(
+            "已存在的数据模型如何处理",
+            self.schema_mode,
+            Decision::model_detail,
+            |map| map.schema_overwrite.clone(),
+            |map, id| map.schema_overwrite = id,
+        )
     }
 
-    /// One "what happens to what is already there" question, from the setting, then the remembered
-    /// answer, then the pick that gets remembered.
-    fn ask_decision(
+    /// One "what happens to what is already there" question: the setting, then the file's answer under
+    /// `read`, then the pick — written back where `read` took it from.
+    fn ask(
         &self,
         title: &str,
         mode: Option<Decision>,
-        key: &str,
         detail: fn(Decision) -> &'static str,
+        read: impl Fn(&Mapping) -> String,
+        write: impl Fn(&mut Mapping, String),
     ) -> Result<Option<Decision>, Error> {
         if let Some(mode) = mode {
             return Ok(Some(mode));
         }
-        if let Some(id) = remembered(key)
-            && let Some(chosen) = Decision::from_id(&id)
-        {
+        let answered = self.map.borrow();
+        if let Some(chosen) = Decision::from_id(&read(&answered)) {
             return Ok(Some(chosen));
         }
+        drop(answered);
         let items: Vec<PickItem> = Decision::ALL
             .iter()
             .map(|kind| PickItem::new(kind.id(), kind.label()).description(detail(*kind)))
@@ -795,18 +894,20 @@ impl Settings {
         let Some(chosen) = Decision::from_id(&chosen) else {
             return Ok(None);
         };
-        remember(key, chosen.id());
+        self.record(|map| write(map, chosen.id().to_string()));
         Ok(Some(chosen))
     }
 
     /// 接口位置改变时: whether an endpoint whose path moved follows it into its new directory. The
-    /// answer the settings leave open is asked once and remembered, as the others are.
-    fn moved(&self, scope: &str) -> Result<Option<bool>, Error> {
+    /// answer the settings leave open is asked once and written down, as the others are.
+    fn moved(&self) -> Result<Option<bool>, Error> {
         if let Some(moved) = self.moved {
             return Ok(Some(moved));
         }
-        if let Some(answer) = remembered(&moved_key(scope)) {
-            return Ok(Some(answer == "MOVE"));
+        match self.map.borrow().moved.as_str() {
+            "MOVE" => return Ok(Some(true)),
+            "KEEP" => return Ok(Some(false)),
+            _ => {}
         }
         let items = [
             PickItem::new("KEEP", "不移动").description("接口换了路径也不动它在 Apifox 里的位置"),
@@ -815,14 +916,14 @@ impl Settings {
         let Some(chosen) = host::pick("接口位置改变时", &items)? else {
             return Ok(None);
         };
-        remember(&moved_key(scope), &chosen);
+        self.record(|map| map.moved = chosen.clone());
         Ok(Some(chosen == "MOVE"))
     }
 
     /// One batch's import, and what Apifox answered for it.
-    fn import_once(&self, doc: &Value, target: &Target, scope: &str) -> Result<Outcome, Error> {
+    fn import_once(&self, doc: &Value, target: &Target) -> Result<Outcome, Error> {
         match host::fetch(&self.import_request(doc, target)) {
-            Ok(response) => Outcome::read(&response, scope),
+            Ok(response) => Outcome::read(&response, self, &target.place.project),
             // The network capability is optional: show where to allow it rather than a bare denial.
             Err(Error::Denied(_)) => {
                 let _ = host::open_permissions();
@@ -1000,12 +1101,6 @@ impl Names {
 }
 
 impl Placement {
-    /// Whether anything at all says where the interfaces go: a folder by id or by name. `false` is the
-    /// upload asking, since a batch that answers nothing lands flat in the project's root.
-    fn placed(&self) -> bool {
-        self.endpoint.is_some() || !self.folder.is_empty()
-    }
-
     /// Says where one kind of thing goes, in words: the name the list gave it, or what the absence of
     /// an id means.
     fn said(&self, which: Which) -> String {
@@ -1041,6 +1136,52 @@ impl Placement {
         match self.schema {
             Some(id) => format!("新建「{}」（在 #{id} 下）", self.models_folder),
             None => format!("新建「{}」（数据模型根目录下）", self.models_folder),
+        }
+    }
+}
+
+/// Writes what a placement decides into the row that remembers one module. A cell the file already
+/// has is left alone: the file is where an answer is corrected, and a re-ask must not undo an edit.
+/// The project's own answer comes along because a row that uploads elsewhere says so beside it.
+fn pin(row: &mut Row, project: &Cell, place: &Placement) {
+    let id = |value: Option<u64>, named: &str| value.map(|at| (at.to_string(), named.to_string()));
+    if !row.project.filled() && !place.project.is_empty() && place.project != project.value {
+        row.project.set(&place.project, &project.named);
+    }
+    for (target, answer) in [
+        (&mut row.apifox_module, id(place.module, &place.named.module)),
+        (&mut row.branch, id(place.branch, &place.named.branch)),
+    ] {
+        if !target.filled()
+            && let Some((value, named)) = answer
+        {
+            target.set(&value, &named);
+        }
+    }
+    // A layer this import has yet to build has no id to write, so its path is the answer: the next
+    // upload finds the folder Apifox made under that name, and lands there rather than beside it.
+    // A module sent to one of the roots has neither id nor path, and its empty row says that better
+    // than a written one.
+    for (target, built, at, named, models) in [
+        (&mut row.folder, place.folder.as_str(), place.endpoint, place.named.endpoint.as_str(), false),
+        (&mut row.schema_folder, place.models_folder.as_str(), place.schema, place.named.schema.as_str(), true),
+    ] {
+        if target.filled() {
+            continue;
+        }
+        match built.is_empty() {
+            // A model layer asked for with no parent beside it lands at the data models' root under its
+            // own last name — a slashed name is not filed as a path there the way it is for interfaces,
+            // as a real upload found out. Writing the whole string would ask for it again.
+            false => match (models, at) {
+                (true, None) => target.set(built.rsplit('/').next().unwrap_or(built), ""),
+                _ => target.set(named, ""),
+            },
+            true => {
+                if let Some(at) = at {
+                    target.set(&at.to_string(), named);
+                }
+            }
         }
     }
 }
@@ -1215,21 +1356,22 @@ impl<'a> Lists<'a> {
             place.named.module = one.name.clone();
         }
         let endpoints = self.tried_endpoints();
-        let (id, named, under) = match self.pick_folder(&format!("{asked}哪个接口目录"), Which::Endpoint, &endpoints)?
-        {
-            Some(picked) => picked,
-            None => return Ok(None),
-        };
+        let (id, named, under) =
+            match self.pick_folder(&format!("{asked}哪个接口目录"), Which::Endpoint, &endpoints, &from.folder)? {
+                Some(picked) => picked,
+                None => return Ok(None),
+            };
         place.endpoint = id;
         place.named.endpoint = named;
         place.folder = under;
         if from.schema.is_none() && from.models_folder.is_empty() {
             let schemas = self.tried_schemas();
-            let (id, named, under) = match self.pick_folder("数据模型传到哪个目录", Which::Schema, &schemas)?
-            {
-                Some(picked) => picked,
-                None => return Ok(None),
-            };
+            let (id, named, under) =
+                match self.pick_folder("数据模型传到哪个目录", Which::Schema, &schemas, &from.models_folder)?
+                {
+                    Some(picked) => picked,
+                    None => return Ok(None),
+                };
             place.schema = id;
             place.named.schema = named;
             place.models_folder = under;
@@ -1256,13 +1398,14 @@ impl<'a> Lists<'a> {
     /// 接口目录 and 数据模型目录, out of one shape: the root, a new layer, and the folders the list
     /// has. The interface question leads with 新建, which is what a module's first upload wants; the
     /// model one leads with the root, since a project's models have nowhere agreed to be filed until
-    /// someone says so. `Ok(None)` is dismissed.
-    fn pick_folder(&self, title: &str, which: Which, rows: &[Folder]) -> Result<Option<Picked>, Error> {
+    /// someone says so. `keep` is the directory already written for this module, which a tree that
+    /// cannot be read has no right to erase.
+    fn pick_folder(&self, title: &str, which: Which, rows: &[Folder], keep: &str) -> Result<Option<Picked>, Error> {
         // Nothing to choose from says the tree could not be read, or the project has no folders yet.
         // Either way the root is the only answer, and a question with one answer is noise: the
         // go-ahead says where the batch lands instead.
         if rows.is_empty() {
-            return Ok(Some((None, String::new(), String::new())));
+            return Ok(Some((None, String::new(), keep.trim().trim_matches('/').to_string())));
         }
         let models = matches!(which, Which::Schema);
         let fresh = PickItem::new(FRESH, "新建一层目录").description(if models {
@@ -1336,18 +1479,6 @@ struct Answers {
     decision: Decision,
     schema_decision: Decision,
     moved: bool,
-}
-
-/// What the settings' module table says, as the plugin reads it: rows that are switched on and name
-/// something. A table the IDE cannot answer for (no `storage`-style read, an older page) is no table:
-/// every module then follows the single target the rest of the settings describe, as before.
-fn read_rows() -> Vec<ModuleRow> {
-    host::setting("modules")
-        .and_then(|raw| serde_json::from_str::<Vec<ModuleRow>>(&raw).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|row| row.enabled)
-        .collect()
 }
 
 /// How an import mode is said inside a sentence about what already exists.
@@ -1465,63 +1596,50 @@ impl Project {
     }
 }
 
-/// Answers remembered before the project id left the settings page; `forget` clears these too.
+/// Where the answers lived before they became the project's own file: one `storage` entry per opened
+/// project. `seed_legacy` reads them into the mapping once, and the first answer written to the file
+/// drops them — after that the file is the only memory, so deleting a row there really does re-ask.
+const LEGACY_NAMES: [&str; 6] =
+    ["project", "project-name", "overwrite", "schema-overwrite", "endpoint-moved", "targets"];
+
+/// Answers remembered before the answers were scoped to a project at all. Read by nothing: kept only
+/// so that 清除全部重来 clears what an old version wrote.
 const LEGACY_PROJECT_KEY: &str = "apifox.project";
 const LEGACY_DECISION_KEY: &str = "apifox.overwrite";
 
-/// A remembered answer belongs to one opened project: `storage` is shared by every project, and a
-/// project id that carries over is an interface filed in the wrong place.
-fn project_key(scope: &str) -> String {
-    namespaced("project", scope)
-}
-
-fn decision_key(scope: &str) -> String {
-    namespaced("overwrite", scope)
-}
-
-/// Where a model that already exists goes: asked apart from the interfaces, so remembered apart.
-fn schema_key(scope: &str) -> String {
-    namespaced("schema-overwrite", scope)
-}
-
-/// 接口位置改变时, once per project.
-fn moved_key(scope: &str) -> String {
-    namespaced("endpoint-moved", scope)
-}
-
-/// The name of the project remembered under `project_key`, from the list it was picked out of.
-fn name_key(scope: &str) -> String {
-    namespaced("project-name", scope)
-}
-
-/// Where each code module of this project goes, as one key holding them all: 清除记住的答案 then
-/// drops the whole table at once, and a module list is not something `storage` can prefix-search.
-fn placement_key(scope: &str) -> String {
-    namespaced("targets", scope)
-}
-
-/// The placements this project answered for, by code module. A store that cannot be read, or an
-/// answer written by another version, is worth what an empty one is: the upload asks.
-fn placements(scope: &str) -> BTreeMap<String, Placement> {
-    remembered(&placement_key(scope)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
-}
-
-/// Writes the whole table in one go: an upload that placed four modules answers with one write, and a
-/// value that cannot be serialised leaves the old answers rather than half of them.
-fn remember_placements(scope: &str, all: &BTreeMap<String, Placement>) {
-    if let Ok(raw) = serde_json::to_string(all) {
-        remember(&placement_key(scope), &raw);
+/// The project's file is the answers; these fill the cells it leaves empty, so that a project which
+/// uploaded before the file existed keeps the destinations it chose. `true` is something to migrate.
+fn seed_legacy(map: &mut Mapping, scope: &str) -> bool {
+    let at = |name: &str| remembered(&namespaced(name, scope));
+    let mut seeded = false;
+    if map.project.value.is_empty()
+        && let Some(id) = at("project")
+    {
+        map.project.set(&id, &at("project-name").unwrap_or_default());
+        seeded = true;
     }
-}
-
-/// A project id as it should be said to a person: with its name when this project picked that very
-/// id from Apifox's list, alone when the id was typed, remembered from another question, or named by
-/// a module row — a name belongs to one project, and saying it for another would be a lie.
-fn project_label(scope: &str, id: &str) -> String {
-    match (remembered(&project_key(scope)).as_deref(), remembered(&name_key(scope))) {
-        (Some(chosen), Some(name)) if chosen == id => format!("「{name}」({id})"),
-        _ => id.to_string(),
+    for (name, answer) in
+        [("overwrite", &mut map.overwrite), ("schema-overwrite", &mut map.schema_overwrite), ("moved", &mut map.moved)]
+    {
+        if answer.is_empty()
+            && let Some(chosen) = at(name)
+        {
+            *answer = chosen;
+            seeded = true;
+        }
     }
+    // One JSON map held every module's placement; each becomes its own row, written the same way an
+    // answer given now would be.
+    if let Some(raw) = at("targets")
+        && let Ok(places) = serde_json::from_str::<BTreeMap<String, Placement>>(&raw)
+    {
+        for (module, place) in places {
+            let project = map.project.clone();
+            pin(map.row_mut(&module), &project, &place);
+            seeded = true;
+        }
+    }
+    seeded
 }
 
 /// Keys are capped at 256 bytes, so a deep path gives up its front — which says least about which
@@ -1580,12 +1698,15 @@ fn complained(value: &Value) -> Option<String> {
     (!named.is_empty()).then(|| named.join("；"))
 }
 
-/// Drops what this project remembers about which Apifox to import into, answering whether there was
-/// anything to drop. Its name goes with its id: kept alone, it would name another project.
-fn forget_project(scope: &str) -> bool {
+/// Drops the answers the versions before the project's own file kept in `storage`, answering whether
+/// there were any. A project id and its name went together, so both go here.
+fn forget_legacy(scope: &str) -> bool {
     let mut dropped = false;
-    for key in [project_key(scope), name_key(scope), LEGACY_PROJECT_KEY.to_string()] {
-        dropped |= forget(&key);
+    for name in LEGACY_NAMES {
+        dropped |= forget(&namespaced(name, scope));
+    }
+    for key in [LEGACY_PROJECT_KEY, LEGACY_DECISION_KEY] {
+        dropped |= forget(key);
     }
     dropped
 }
@@ -1602,10 +1723,6 @@ fn remembered(key: &str) -> Option<String> {
     }
 }
 
-fn remember(key: &str, value: &str) {
-    let _ = host::storage::set(key, value);
-}
-
 /// Drops a remembered answer, answering whether there was one to drop.
 fn forget(key: &str) -> bool {
     let had = remembered(key).is_some();
@@ -1613,30 +1730,27 @@ fn forget(key: &str) -> bool {
     had
 }
 
-/// Forgets, for the opened project, which Apifox to import into and how to treat what already
-/// exists, so the next upload asks again.
-pub fn forget_answers(scope: &str) -> String {
-    let mut cleared = Vec::new();
-    if forget_project(scope) {
-        cleared.push("项目 ID");
+/// 清除全部重来: the project's answer file back to the blank manual it starts with, and the answers
+/// the versions before it kept in `storage` gone. The next upload asks everything again.
+pub fn forget_answers(scope: &str) -> Result<String, Error> {
+    let had = match Mapping::load(scope) {
+        Ok(map) => map.filled(),
+        // A file the plugin cannot read is still a file of answers; emptying it is what was asked.
+        Err(_) => true,
+    };
+    let legacy = forget_legacy(scope);
+    if !had && !legacy {
+        return Ok(format!("{} 里没有记住任何去处，下次上传会照常问。", mapping::PATH));
     }
-    if forget(&decision_key(scope)) || forget(LEGACY_DECISION_KEY) {
-        cleared.push("接口导入方式");
-    }
-    if forget(&schema_key(scope)) {
-        cleared.push("数据模型导入方式");
-    }
-    if forget(&moved_key(scope)) {
-        cleared.push("接口位置改变时的处理");
-    }
-    if forget(&placement_key(scope)) {
-        cleared.push("每个模块的上传位置");
-    }
-    if cleared.is_empty() {
-        "这个项目没有记住过 Apifox 项目 ID 和导入方式，下次上传会照常问。".to_string()
-    } else {
-        format!("已清除本项目记住的{}，下次上传会重新问。其它工程的答案不变。", cleared.join("、"))
-    }
+    Mapping::default().store(scope)?;
+    Ok(format!(
+        "已清空 {}{}：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。",
+        mapping::PATH,
+        match legacy {
+            true => "，连同旧版本存在插件存储里的答案",
+            false => "",
+        }
+    ))
 }
 
 /// Whether an error says the network permission was refused. Asking for an id then would be cruel:

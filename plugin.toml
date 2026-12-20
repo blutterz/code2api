@@ -1,11 +1,11 @@
 id = "local.code2api"
 name = "code2api"
-version = "0.3.0"
+version = "0.4.0"
 description = "不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。常量路径、模块前缀、泛型与继承、@ignore 规则都按源码里的写法算。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "上传的去处改成上传时选，跟 IDEA 官方插件一样的顺序：项目 → Apifox 模块 → 接口目录 → 数据模型目录 → 分支，每一项都从 Apifox 自己的列表里挑（模块和分支只有一条时不问）。接口目录默认给「新建一层目录」；数据模型目录是可选项，默认就是数据模型根目录（不分目录），也能选已有目录或新建一层——不再因为列表里只有一个就把模型塞进去。选完按代码模块记住，下次同一模块直接进确认；确认里逐批念出接口数、目录、模块和分支。设置页的「代码模块与 Apifox 的对应关系」表退成可选的钉住入口，格子名字和 ID 都收（写 后端/erp 会去列表里对出 ID），并补上数据模型目录和分支；表里写了目录就不再问这一项。识别控制器 Javadoc 里的 @module：表里没有对应行时会停下来问你是去设置页加一行，还是这次一起传。导入方式措辞对齐官方（智能合并 / 覆盖所有字段 / 不导入 / 保留两者；接口位置改变时：不移动 / 移动到对应目录），上传结果按接口、数据模型和目录分开报数（新建的接口目录和数据模型目录分开说），有失败就不说成功。「选择 Apifox 项目」「测试令牌」「清除记住的答案」仍在设置页，也留在命令面板和工具菜单里。"
+change-notes = "上传问过的去处不再锁在插件存储里，改成工程自己的 .openidea/code2api.toml：项目 ID、接口目录、数据模型目录、模块、分支和三种导入方式都写在里面，每个代码模块一个 [[module]] 块。可以直接打开改，下次上传就按改后的走；写的是 ID 还是 Apifox 里显示的名字都认（名字会写在同一行后面当注释）。设置页的「代码模块与 Apifox 的对应关系」表退下，只剩服务器、兜底目录和导入方式，不再有第二个数据来源。「清除记住的答案」改成「清除全部重来」，把文件清成空表并连旧存储一起删；新增「打开上传对应关系文件」，在设置页、命令面板和工具菜单里都能找到。写这个文件需要「写入工程文件」权限（只写这一个），没给就照常问、上传照旧。旧版本记住的答案第一次上传时自动搬进文件。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -15,18 +15,19 @@ activation = ["on-command:*", "on-file:**/*.java", "on-file:**/*.kt"]
 [capabilities]
 required = ["project.read"]
 # The upload alone needs these; refusing them leaves the scan and the Endpoints panel working.
-optional = ["secrets", "storage", "net:api.apifox.com", "net:setting:baseUrl"]
+optional = ["secrets", "storage", "project.write", "net:api.apifox.com", "net:setting:baseUrl"]
 
 [capabilities.reasons]
 secrets = "保存 Apifox 的访问令牌。插件读不到它：请求发出前由 IDE 填入。"
-storage = "按打开的工程记住 Apifox 项目选择和导入方式，免得每次上传都问。"
+storage = "读出旧版本记住的上传去处，搬进工程的 .openidea/code2api.toml；「清除全部重来」也清掉它。"
+"project.write" = "把上传时选好的去处写进工程的 .openidea/code2api.toml，下次不用重问，也可以自己改。只写这一个文件。"
 "net:api.apifox.com" = "列出可选的 Apifox 项目，以及上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
 "net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
 
 [[contributes.secrets]]
 name = "apifox_token"
 label = "Apifox 访问令牌"
-description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。选哪个 Apifox 项目、令牌是否可用：这个页面上的三个按钮，或工具菜单里搜 code2api。"
+description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。选哪个 Apifox 项目、令牌是否可用、上传的去处：这个页面上的四个按钮，或工具菜单里搜 code2api。"
 
 # The page the upload reads its answers from, and where the token field shows up.
 [contributes.settings]
@@ -49,8 +50,12 @@ title = "测试令牌"
 command = "check"
 
 [[contributes.settings.pages.actions]]
-title = "清除记住的答案"
+title = "清除全部重来"
 command = "forget"
+
+[[contributes.settings.pages.actions]]
+title = "打开上传对应关系文件"
+command = "mapping"
 
 [[contributes.commands]]
 id = "scan"
@@ -76,7 +81,12 @@ category = "code2api"
 
 [[contributes.commands]]
 id = "forget"
-title = "code2api: 清除记住的 Apifox 答案"
+title = "code2api: 清除全部重来（重新问上传的去处）"
+category = "code2api"
+
+[[contributes.commands]]
+id = "mapping"
+title = "code2api: 打开上传对应关系文件"
 category = "code2api"
 
 [[contributes.menus]]
@@ -115,6 +125,10 @@ command = "check"
 [[contributes.menus]]
 menu = "tools"
 command = "forget"
+
+[[contributes.menus]]
+menu = "tools"
+command = "mapping"
 
 # The files a rescan should notice: handlers, and the config and rules files their paths read from.
 [[contributes.endpoints]]

@@ -10,18 +10,22 @@
 //! models a document files them in.
 //! `openapi` turns those routes into the document an API tool imports, and `apifox` is the upload:
 //! the questions asked, the request sent, and the counters that came back.
+//! `mapping` is where those answers live: `.openidea/code2api.toml`, a file in the project, so what
+//! an upload asked once stays readable, editable and clearable instead of locked in a store.
 //! `state` is the host end of it: the same scan read through the IDE's file APIs, and the rows the
 //! Endpoints panel shows.
 //!
 //! The findings go where the IDE already looks for them: `[[contributes.endpoints]]` fills its
 //! Endpoints panel, Search Everywhere and `.http` completion, and the `scan` command answers with
 //! what the project serves. The `upload` command takes a controller or a package from the context
-//! menu to an Apifox project. `project`, `check` and `forget` are the settings page's buttons: which
-//! Apifox project this one uploads to, whether the token works, and dropping the answers remembered.
+//! menu to an Apifox project. `project`, `check`, `mapping` and `forget` are the settings page's
+//! buttons: which Apifox project this one uploads to, whether the token works, the file the answers
+//! are in, and clearing them all.
 
 pub mod apifox;
 pub mod config;
 pub mod lang;
+pub mod mapping;
 pub mod openapi;
 pub mod resolve;
 pub mod route;
@@ -68,11 +72,12 @@ impl Plugin for Code2Api {
                     report.document(list, &name, under, models)
                 })?
             }
-            // The three settings-page buttons: which Apifox project, whether the token works, and
-            // dropping the answers this project remembered.
+            // The settings-page buttons: which Apifox project, whether the token works, dropping the
+            // answers this project remembered, and opening the file they are remembered in.
             "project" => apifox::choose_project(&state::scope(ctx)?)?,
-            "forget" => apifox::forget_answers(&state::scope(ctx)?),
+            "forget" => apifox::forget_answers(&state::scope(ctx)?)?,
             "check" => apifox::check(&state::scope(ctx)?)?,
+            "mapping" => apifox::open_mapping(&state::scope(ctx)?)?,
             other => return Err(Error::Invalid(format!("code2api: unknown command {other}"))),
         }; // The host shows a command's message nowhere, so the answer goes out as a notification.
         host::notify(NotificationLevel::Info, "code2api", &line);
