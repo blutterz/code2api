@@ -312,7 +312,7 @@ fn answers_an_older_version_kept_move_into_the_file_and_go_away() {
         ("project-name@home/dev/shop", "双本ERP"),
         ("overwrite@home/dev/shop", "AUTO_MERGE"),
         ("schema-overwrite@home/dev/shop", "AUTO_MERGE"),
-        ("targets@home/dev/shop", r#"{"core":{"project":"1024","endpoint":7001,"named":{"endpoint":"后端/erp"}}}"#),
+        ("targets@home/dev/shop", r#"{"core":{"project":"1024","endpoint":7001,"named":{"endpoint":"后端/仓库"}}}"#),
     ] {
         host::storage::set(key, value).unwrap();
     }
@@ -505,7 +505,7 @@ fn a_row_covers_the_modules_below_it_and_a_disabled_row_covers_nothing() {
 fn a_tagged_module_no_row_covers_adds_its_row_and_stops() {
     let named = || {
         let mut one = route("/mini/order/list", "GET");
-        one.module = "员工小程序".to_string();
+        one.module = "门店端".to_string();
         one.file = "api/eairp-api/src/main/java/com/shop/MiniController.java".to_string();
         one
     };
@@ -514,17 +514,17 @@ fn a_tagged_module_no_row_covers_adds_its_row_and_stops() {
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     assert_eq!(
         send(&[named()], "shop").unwrap(),
-        "已在 .openidea/code2api.toml 里为 「员工小程序」 各加一行并打开了这个文件：写上各自的去处，然后重新上传。"
+        "已在 .openidea/code2api.toml 里为 「门店端」 各加一行并打开了这个文件：写上各自的去处，然后重新上传。"
     );
     assert!(imports(&mock).is_empty(), "nothing went out while the mapping was missing");
     assert_eq!(mock.opened_locations(), [("/home/dev/shop/.openidea/code2api.toml".to_string(), 0, 0)]);
     let written = answers(SCOPE);
     assert_eq!(
         written.rows.iter().map(|row| row.module.as_str()).collect::<Vec<_>>(),
-        ["core", "员工小程序"],
+        ["core", "门店端"],
         "asked for, not answered for"
     );
-    let row = written.row_for("员工小程序").unwrap();
+    let row = written.row_for("门店端").unwrap();
     assert!(row.project.value.is_empty() && row.folder.value.is_empty(), "an empty row to fill in: {row:?}");
 
     // Answered "upload it with the rest" is the old single-module behaviour, kept on purpose.
@@ -569,7 +569,7 @@ fn an_import_that_changed_nothing_says_so() {
 /// The four lists a target is picked from, answered as Apifox answers them. The interface tree is
 /// nested, since that is how the folder call returns it; the model tree has two roots, so a pick of
 /// one of them cannot be confused with the other.
-const ENDPOINTS: &str = r#"{"data":[{"id":6492412,"name":"根目录","children":[{"id":7001,"name":"后端","children":[{"id":7002,"name":"erp"}]}]}]}"#;
+const ENDPOINTS: &str = r#"{"data":[{"id":6492412,"name":"根目录","children":[{"id":7001,"name":"后端","children":[{"id":7002,"name":"仓库"}]}]}]}"#;
 const MODELS: &str = r#"{"data":[{"id":2185441,"name":"宠物店"},{"id":2185442,"name":"后端","children":[{"id":2185443,"name":"公共"}]}]}"#;
 const ONE_MODULE: &str = r#"{"data":[{"id":2806606,"name":"默认模块"}]}"#;
 const MAIN_ONLY: &str = r#"{"data":[{"id":1572235,"name":"main"}]}"#;
@@ -630,12 +630,15 @@ fn the_folder_picked_out_of_apifox_is_the_folder_the_import_names() {
 #[test]
 fn a_row_that_names_a_folder_sends_the_id_that_folder_has() {
     let mock = answered(&ASKS);
-    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/erp\"\nschema-folder = \"公共\"\nbranch = \"main\"\n");
+    wrote(
+        &mock,
+        "[[module]]\nmodule = \"core\"\nfolder = \"后端/仓库\"\nschema-folder = \"公共\"\nbranch = \"main\"\n",
+    );
     listing(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
     let body = options(&sent);
-    assert_eq!(body["targetEndpointFolderId"], json!(7002), "根目录/后端/erp");
+    assert_eq!(body["targetEndpointFolderId"], json!(7002), "根目录/后端/仓库");
     assert_eq!(body["targetSchemaFolderId"], json!(2185443), "后端/公共");
     assert_eq!(body["targetBranchId"], json!(1572235));
     assert_eq!(
@@ -654,7 +657,7 @@ fn a_new_directory_is_written_into_the_document_under_the_parent_picked() {
         Some(MERGE),
         Some(MERGE),
         Some(&["new"]),
-        Some(&["客户小程序"]),
+        Some(&["会员端"]),
         Some(&["6492412"]),
         Some(&["2185441"]),
         Some(GO),
@@ -665,12 +668,12 @@ fn a_new_directory_is_written_into_the_document_under_the_parent_picked() {
     assert_eq!(options(&sent)["targetEndpointFolderId"], json!(6492412), "the parent it is built under");
     assert_eq!(
         carried(&sent)["paths"]["/basic/operator/list"]["get"]["x-apifox-folder"],
-        json!("客户小程序/OperatorController"),
+        json!("会员端/OperatorController"),
         "one layer for the new directory, one for the controller"
     );
     assert_eq!(
         answers(SCOPE).row_for("core").unwrap().folder.value,
-        "根目录/客户小程序",
+        "根目录/会员端",
         "the row remembers the layer asked for, not the folder it hangs off"
     );
 }
@@ -805,7 +808,7 @@ fn a_model_directory_built_at_the_root_is_remembered_by_its_own_name() {
         Some(MERGE),
         Some(&["7001"]),
         Some(&["new"]),
-        Some(&["eairp/erp-模型"]),
+        Some(&["eairp/后台模型"]),
         Some(&["root"]),
         Some(GO),
     ]);
@@ -813,9 +816,9 @@ fn a_model_directory_built_at_the_root_is_remembered_by_its_own_name() {
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
     assert_eq!(options(&sent).get("targetSchemaFolderId"), None, "no parent: the models' own root");
-    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("eairp/erp-模型"), "this upload builds it");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("eairp/后台模型"), "this upload builds it");
     let kept = answers(SCOPE);
-    assert_eq!(kept.row_for("core").unwrap().schema_folder.value, "erp-模型");
+    assert_eq!(kept.row_for("core").unwrap().schema_folder.value, "后台模型");
 }
 
 /// An answer is written into the file the moment it is given, and the row it writes can read back as
@@ -839,8 +842,8 @@ fn a_module_travels_as_one_batch_even_when_its_answer_resolves_to_an_id() {
         &[
             in_module("/core/a", "POST", "core", "Asset"),
             in_module("/core/b", "GET", "core", "Asset"),
-            in_module("/mini/a", "GET", "员工小程序", "Mini"),
-            in_module("/mini/b", "POST", "员工小程序", "Mini"),
+            in_module("/mini/a", "GET", "门店端", "Mini"),
+            in_module("/mini/b", "POST", "门店端", "Mini"),
         ],
         "shop",
     )
@@ -855,7 +858,7 @@ fn a_module_travels_as_one_batch_even_when_its_answer_resolves_to_an_id() {
     let kept = answers(SCOPE);
     assert_eq!(
         kept.rows.iter().map(|row| row.module.as_str()).collect::<Vec<_>>(),
-        ["core", "员工小程序"],
+        ["core", "门店端"],
         "the answer is remembered for each module that was carried by it"
     );
 }
@@ -911,7 +914,7 @@ fn a_directory_the_last_upload_made_is_where_the_next_one_lands() {
 #[test]
 fn a_row_naming_a_model_folder_the_tree_lacks_builds_it_without_asking() {
     let mock = answered(&ASKS);
-    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/erp\"\nschema-folder = \"新模型\"\n");
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/仓库\"\nschema-folder = \"新模型\"\n");
     listing(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
@@ -924,7 +927,7 @@ fn a_row_naming_a_model_folder_the_tree_lacks_builds_it_without_asking() {
 #[test]
 fn a_row_naming_a_model_folder_by_its_path_sends_that_id() {
     let mock = answered(&ASKS);
-    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/erp\"\nschema-folder = \"后端/公共\"\n");
+    wrote(&mock, "[[module]]\nmodule = \"core\"\nfolder = \"后端/仓库\"\nschema-folder = \"后端/公共\"\n");
     listing(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
@@ -1365,8 +1368,8 @@ fn a_folder_tree_reads_as_paths_and_ids() {
     let value: Value = serde_json::from_str(
         r#"{"data":[
             {"id":6492412,"name":"根目录","projectId":1380533,"moduleId":2806606,"parentId":0,"children":[
-                {"id":7001,"name":"后端","parentId":6492412,"children":[{"id":"7002","name":"erp","parentId":7001,"children":[]}]},
-                {"id":7003,"name":"客户小程序","parentId":6492412}]},
+                {"id":7001,"name":"后端","parentId":6492412,"children":[{"id":"7002","name":"仓库","parentId":7001,"children":[]}]},
+                {"id":7003,"name":"会员端","parentId":6492412}]},
             {"id":6492413,"name":"根目录","moduleId":2999999,"parentId":0,"children":[
                 {"id":7004,"name":"后端","parentId":6492413}]}]}"#,
     )
@@ -1377,8 +1380,8 @@ fn a_folder_tree_reads_as_paths_and_ids() {
         [
             "根目录#6492412",
             "根目录/后端#7001",
-            "根目录/后端/erp#7002",
-            "根目录/客户小程序#7003",
+            "根目录/后端/仓库#7002",
+            "根目录/会员端#7003",
             "根目录#6492413",
             "根目录/后端#7004"
         ],
@@ -1431,7 +1434,7 @@ fn closing_the_row_edit_changes_no_answer_at_all() {
         "project = \"1024\"               # 双本ERP
 [[module]]
 module = \"core\"
-folder = \"后端/erp\"
+folder = \"后端/仓库\"
 ",
     );
     listing(&mock, counters(0, 0, 0, 0, json!([])));

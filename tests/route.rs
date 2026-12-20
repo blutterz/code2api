@@ -429,7 +429,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
          import org.springframework.web.bind.annotation.*;\n\
          /**\n\
           * 报表\n\
-          * @module 员工小程序\n\
+          * @module 门店端\n\
           */\n\
          @RestController\n\
          @RequestMapping(\"/report\")\n\
@@ -455,7 +455,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
          import org.springframework.web.bind.annotation.*;\n\
          /**\n\
           * 账单\n\
-          * @module [客户小程序]\n\
+          * @module [会员端]\n\
           */\n\
          @RestController\n\
          @RequestMapping(\"/bill\")\n\
@@ -470,7 +470,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
          import org.springframework.web.bind.annotation.*\n\
          /**\n\
           * 员工\n\
-          * @module [员工小程序]\n\
+          * @module [门店端]\n\
           */\n\
          @RestController\n\
          @RequestMapping(\"/employee\")\n\
@@ -483,8 +483,8 @@ fn a_module_tag_decides_where_a_route_is_imported() {
     let mut cfg = Config::load(&src);
     let routes = scan(&index, &mut cfg);
     let module = |name: &str| routes.iter().find(|r| r.function == name).expect("the handler").module.clone();
-    assert_eq!(module("list"), "员工小程序", "the class doc answers before the directory does");
+    assert_eq!(module("list"), "门店端", "the class doc answers before the directory does");
     assert_eq!(module("x"), "api/eairp-api", "a nested module is named by everything above its src");
-    assert_eq!(module("y"), "客户小程序", "the bracketed spelling is the same module name");
-    assert_eq!(module("z"), "员工小程序", "a Kotlin class doc is read the same way");
+    assert_eq!(module("y"), "会员端", "the bracketed spelling is the same module name");
+    assert_eq!(module("z"), "门店端", "a Kotlin class doc is read the same way");
 }
