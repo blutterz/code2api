@@ -70,7 +70,14 @@ pub fn routes<'a>(
     }
 
     // `x-processDuplicatedPaths` is how a project says its methods repeat the class prefix.
-    let scope = Scope { prefix, bases, verbs, dedupe: duplicate_paths(cfg, &file.path), told: Told::on(class) };
+    let scope = Scope {
+        prefix,
+        bases,
+        verbs,
+        dedupe: duplicate_paths(cfg, &file.path),
+        told: Told::on(class),
+        module: named_module(class).unwrap_or_else(|| module_of(&file.path)),
+    };
     let mut out = Vec::new();
     for f in class.fns() {
         let site = Site::new(&file.path, &t.fqn, &f.name, &f.anns);
@@ -91,6 +98,24 @@ struct Scope {
     dedupe: bool,
     /// What the class's own annotations say about the endpoints it holds.
     told: Told,
+    /// Which import target the controller's endpoints belong to: its `@module`, else its source module.
+    module: String,
+}
+
+/// The module a controller says it belongs to: `@module 归属项目` in its class doc, which is how a
+/// team groups endpoints by product rather than by the directory they were written in.
+fn named_module(class: &ClassDecl) -> Option<String> {
+    class
+        .doc
+        .as_ref()
+        .and_then(|doc| doc.tag("module"))
+        .map(str::trim)
+        // Written both ways in the wild: `@module 名字` and `@module [名字]`.
+        .map(|name| name.strip_suffix(']').unwrap_or(name))
+        .map(|name| name.strip_prefix('[').unwrap_or(name))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 /// One handler: its mapping annotations crossed with the paths its class carries.
@@ -149,6 +174,7 @@ fn handlers(
                     out.push(Route {
                         framework: "Spring",
                         file: file.path.clone(),
+                        module: scope.module.clone(),
                         class: t.fqn.clone(),
                         function: f.name.clone(),
                         method: verb.clone(),

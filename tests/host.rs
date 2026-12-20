@@ -124,6 +124,7 @@ fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
     mock.select_paths(&["/project/core/src/main/java/com/shop/SupplierController.java"]);
     mock.answer_next_prompt(Some(&["1024"]));
     mock.answer_next_prompt(Some(&["KEEP_EXISTING"]));
+    mock.answer_next_prompt(Some(&["KEEP_EXISTING"]));
     mock.answer_next_prompt(Some(&["go"]));
     let body = IMPORTED.to_string();
     mock.on_fetch(move |_| Ok(HttpResponse { status: 200, headers: vec![], body: body.clone().into_bytes() }));
@@ -144,7 +145,7 @@ fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
         doc["paths"].as_object().unwrap().keys().cloned().collect::<Vec<_>>()
     };
     assert_eq!(uploaded(0), ["/basic/supplier/add"], "only the selected controller's route travels");
-    assert_eq!(mock.notifications()[0].body, "新增 1 个、更新 0 个、跳过 0 个接口");
+    assert_eq!(mock.notifications()[0].body, "接口 新增 1、更新 0、跳过 0");
 
     // A package covers every controller under it; the remembered answers mean only the go-ahead is asked.
     mock.select_paths(&["/project/core/src/main/java/com/shop"]);

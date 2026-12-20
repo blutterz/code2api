@@ -11,6 +11,7 @@ fn route(path: &str, method: Option<&str>) -> Route {
     Route {
         framework: "Spring",
         file: "core/src/main/java/com/shop/OperatorController.java".to_string(),
+        module: "core".to_string(),
         class: "com.shop.OperatorController".to_string(),
         function: "pageList".to_string(),
         method: method.map(str::to_string),

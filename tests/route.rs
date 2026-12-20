@@ -417,3 +417,74 @@ fn a_deprecation_says_itself_beside_the_flag() {
     let said = routes.iter().find(|r| r.function == "addOrUpdate").unwrap();
     assert!(!said.deprecated);
 }
+
+/// `@module` in a controller's class doc says which product its endpoints belong to, which is what
+/// the import mapping is looked up by. Without it the source module — everything above `src/` — is.
+#[test]
+fn a_module_tag_decides_where_a_route_is_imported() {
+    let mut src = MemorySources::new();
+    src.add(
+        "api/eairp-api/src/main/java/com/shop/ReportController.java",
+        "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         /**\n\
+          * 报表\n\
+          * @module 员工小程序\n\
+          */\n\
+         @RestController\n\
+         @RequestMapping(\"/report\")\n\
+         public class ReportController {\n\
+             @GetMapping(\"list\")\n\
+             public String list() { return null; }\n\
+         }\n",
+    );
+    src.add(
+        "api/eairp-api/src/main/java/com/shop/PlainController.java",
+        "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         @RestController\n\
+         @RequestMapping(\"/plain\")\n\
+         public class PlainController {\n\
+             @GetMapping(\"x\")\n\
+             public String x() { return null; }\n\
+         }\n",
+    );
+    src.add(
+        "api/eairp-api/src/main/java/com/shop/BillController.java",
+        "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         /**\n\
+          * 账单\n\
+          * @module [客户小程序]\n\
+          */\n\
+         @RestController\n\
+         @RequestMapping(\"/bill\")\n\
+         public class BillController {\n\
+             @GetMapping(\"y\")\n\
+             public String y() { return null; }\n\
+         }\n",
+    );
+    src.add(
+        "api/eairp-api/src/main/kotlin/com/shop/EmployeeController.kt",
+        "package com.shop\n\
+         import org.springframework.web.bind.annotation.*\n\
+         /**\n\
+          * 员工\n\
+          * @module [员工小程序]\n\
+          */\n\
+         @RestController\n\
+         @RequestMapping(\"/employee\")\n\
+         class EmployeeController {\n\
+             @GetMapping(\"z\")\n\
+             fun z(): String = \"\"\n\
+         }\n",
+    );
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let module = |name: &str| routes.iter().find(|r| r.function == name).expect("the handler").module.clone();
+    assert_eq!(module("list"), "员工小程序", "the class doc answers before the directory does");
+    assert_eq!(module("x"), "api/eairp-api", "a nested module is named by everything above its src");
+    assert_eq!(module("y"), "客户小程序", "the bracketed spelling is the same module name");
+    assert_eq!(module("z"), "员工小程序", "a Kotlin class doc is read the same way");
+}

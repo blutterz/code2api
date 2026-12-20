@@ -85,11 +85,19 @@ pub fn dir_of(path: &str) -> String {
     }
 }
 
-/// The module a path belongs to: its first path segment, which is how a Maven module reads
-/// in a multi-module project. A file at the project root belongs to no module: `""`.
+/// The module a path belongs to: everything above its `src/` source root, which is how a Maven or
+/// Gradle module reads — including a nested one (`common/common-all/src/main/java/…` is
+/// `common/common-all`). A file at the project root belongs to no module: `""`, and so does one under
+/// a root `src/`. A file beside a source root cannot say how deep its module goes, so it answers with
+/// its first segment. The name is what a rules file, a config value and the Apifox mapping address a
+/// module by.
 pub fn module_of(path: &str) -> String {
-    match path.find('/') {
-        Some(i) => path[..i].to_string(),
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.iter().skip(1).position(|s| *s == "src") {
+        Some(at) => segments[..at + 1].join("/"),
+        // Not under a source root: a file beside one module's own build file belongs to that module.
+        None if segments.first().is_some_and(|s| *s == "src") => String::new(),
+        None if segments.len() > 1 => segments[0].to_string(),
         None => String::new(),
     }
 }

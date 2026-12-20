@@ -172,3 +172,15 @@ fn rules_and_config_apply_per_module() {
         "the rules file belongs to one module"
     );
 }
+
+#[test]
+fn a_module_is_what_sits_above_its_src_root() {
+    use code2api::resolve::module_of;
+    assert_eq!(module_of("eairp-order/src/main/java/com/eairp/order/OrderController.java"), "eairp-order");
+    assert_eq!(module_of("common/common-all/src/main/java/P.java"), "common/common-all");
+    assert_eq!(module_of("common/common-all/src/test/java/PTest.java"), "common/common-all");
+    assert_eq!(module_of("src/main/java/P.java"), "", "a single-module project has one root module");
+    assert_eq!(module_of("common/common-all/.code2api.properties"), "common");
+    assert_eq!(module_of("README.md"), "");
+    assert_eq!(module_of("eairp-order/pom.xml"), "eairp-order");
+}

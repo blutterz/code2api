@@ -75,6 +75,9 @@ pub struct Route {
     pub framework: &'static str,
     /// Project-relative file the handler is declared in.
     pub file: String,
+    /// Which module's import target this endpoint belongs to: the class doc's `@module`, else the
+    /// source module its file sits in (`resolve::module_of`). See `apifox::ModuleTarget`.
+    pub module: String,
     /// Qualified name of the controller type.
     pub class: String,
     /// Handler method name.
