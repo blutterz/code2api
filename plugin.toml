@@ -5,12 +5,12 @@ description = "不用启动服务、不用手写文档：把 Spring 控制器的
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "上传问过的去处不再锁在插件存储里，改成工程自己的 .openidea/code2api.toml：项目 ID、接口目录、数据模型目录、模块、分支和三种导入方式都写在里面，每个代码模块一个 [[module]] 块。可以直接打开改，下次上传就按改后的走；写的是 ID 还是 Apifox 里显示的名字都认（名字会写在同一行后面当注释）。设置页的「代码模块与 Apifox 的对应关系」表退下，只剩服务器、兜底目录和导入方式，不再有第二个数据来源。「清除记住的答案」改成「清除全部重来」，把文件清成空表并连旧存储一起删；新增「打开上传对应关系文件」，在设置页、命令面板和工具菜单里都能找到。写这个文件需要「写入工程文件」权限（只写这一个），没给就照常问、上传照旧。旧版本记住的答案第一次上传时自动搬进文件。"
+change-notes = "上传问过的去处不再锁在插件存储里，改成工程自己的 .openidea/code2api.toml：项目 ID、接口目录、数据模型目录、模块、分支和三种导入方式都写在里面，每个代码模块一个 [[module]] 块，可以直接打开改，下次上传就按改后的走。表格回来了，而且就是这张文件的重读：底部「Apifox 对应关系」工具窗（Tools 菜单、命令面板里都能调出）一模块一行，格子显示 Apifox 里看到的名称并在后面带上它对应的 ID；双击一格直接改，写名称就去找 Apifox 的列表对出 ID（对不上的按新建留着），写「名称 (ID)」两边都记下，右键可以插入/删除行，「只看名称」一键收掉 ID。不想敲名字就选中一行按「编辑这一行」（或在行上按回车），插件照上传时那几个问题在 Apifox 的目录树里选，答完整行就写好；中途关掉问题什么都不会改。文件里只写 ID：名称作为行尾注释跟着，同一个来源、不用来回同步。设置页退成服务器、兜底目录和导入方式，加四个按钮（选择项目 / 测试令牌 / 打开文件 / 清除全部重来）；「清除全部重来」把文件清成空表并连旧存储一起删。写这个文件需要「写入工程文件」权限（只写这一个），没给就照常问、上传照旧。旧版本记住的答案第一次上传时自动搬进文件。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
 wasm = "dist/plugin.wasm"
-activation = ["on-command:*", "on-file:**/*.java", "on-file:**/*.kt"]
+activation = ["on-command:*", "on-view:targets", "on-file:**/*.java", "on-file:**/*.kt"]
 
 [capabilities]
 required = ["project.read"]
@@ -57,6 +57,10 @@ command = "forget"
 title = "打开上传对应关系文件"
 command = "mapping"
 
+[[contributes.settings.pages.actions]]
+title = "显示上传对应关系表"
+command = "targets"
+
 [[contributes.commands]]
 id = "scan"
 title = "code2api: 扫描接口"
@@ -88,6 +92,22 @@ category = "code2api"
 id = "mapping"
 title = "code2api: 打开上传对应关系文件"
 category = "code2api"
+
+[[contributes.commands]]
+id = "targets"
+title = "code2api: 显示上传对应关系表"
+category = "code2api"
+
+# The table over the project's answer file: the same rows, edited in place instead of in the file.
+[[contributes.views]]
+id = "targets"
+title = "Apifox 对应关系"
+icon = "db-table"
+location = "bottom"
+
+[[contributes.menus]]
+menu = "tools"
+command = "targets"
 
 [[contributes.menus]]
 menu = "editor.context"

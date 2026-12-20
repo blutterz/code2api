@@ -31,7 +31,7 @@ fn panel(files: &[(&str, &str)]) -> Vec<Row> {
     for (path, text) in files {
         mock.add_file(path, text);
     }
-    let mut plugin = Code2Api;
+    let mut plugin = Code2Api::default();
     plugin
         .endpoints(&mock.invocation())
         .unwrap()
@@ -56,7 +56,7 @@ fn a_controller_answers_on_the_panel_and_the_command_says_so() {
 
     let mock = MockHost::install();
     mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
-    let mut plugin = Code2Api;
+    let mut plugin = Code2Api::default();
     // The host hands a command's return value to nobody, so the summary has to travel as a balloon.
     assert_eq!(plugin.run_command("scan", &mock.invocation(), None).unwrap(), None);
     let said = mock.notifications();
@@ -135,7 +135,7 @@ fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
     let body = IMPORTED.to_string();
     mock.on_fetch(move |_| Ok(HttpResponse { status: 200, headers: vec![], body: body.clone().into_bytes() }));
 
-    let mut plugin = Code2Api;
+    let mut plugin = Code2Api::default();
     plugin.run_command("upload", &mock.invocation(), None).unwrap();
     let uploaded = |n: usize| {
         let mut sent: Vec<_> = mock.requests().into_iter().filter(|r| r.url.contains("import-openapi")).collect();
@@ -156,7 +156,7 @@ fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
     // A package covers every controller under it; the remembered answers mean only the go-ahead is asked.
     mock.select_paths(&["/project/core/src/main/java/com/shop"]);
     mock.answer_next_prompt(Some(&["go"]));
-    let mut plugin = Code2Api;
+    let mut plugin = Code2Api::default();
     plugin.run_command("upload", &mock.invocation(), None).unwrap();
     assert_eq!(uploaded(1), ["/basic/operator/pageList", "/basic/supplier/add"]);
 }

@@ -377,6 +377,178 @@ pub fn open_mapping(scope: &str) -> Result<String, Error> {
     })
 }
 
+/// Puts the ids behind the words of the project's answer file: a cell written as a name is looked up in
+/// the list Apifox shows for it and rewritten as that id, with the name the list uses kept beside it.
+/// The table can then show both halves, and the upload reads the number it files by. A word no list
+/// carries is left exactly as written — that is what a directory this project has yet to build looks
+/// like, and the upload creates it. The lines out say which answers stayed words, for the table to say.
+pub fn complete(scope: &str, map: &mut Mapping) -> Result<Vec<String>, Error> {
+    if !host::secret_is_set(TOKEN) {
+        return Ok(vec!["没有 Apifox 令牌：名字对不出 ID，先按你写的留着".to_string()]);
+    }
+    let settings = Settings::read(scope)?;
+    settings.usable()?;
+    let mut out = Vec::new();
+    let mut top = String::new();
+    if map.project.filled() {
+        match settings.project_id(&map.project.value) {
+            Some(id) => {
+                let named = kept(&map.project, &id);
+                map.project.set(&id, &named);
+                top = id;
+            }
+            None => {
+                out.push(format!(
+                    "项目「{}」在这台服务器的项目列表里没有：写回 ID，或用「选择 Apifox 项目」",
+                    map.project.value.trim()
+                ));
+            }
+        }
+    }
+    // One set of lists per project: rows usually share it, and four requests each would be a lot of
+    // asking for the same four answers.
+    let mut listed: BTreeMap<String, Lists> = BTreeMap::new();
+    for row in &mut map.rows {
+        let mut project = top.clone();
+        if row.project.filled() {
+            match settings.project_id(&row.project.value) {
+                Some(id) => {
+                    let named = kept(&row.project, &id);
+                    row.project.set(&id, &named);
+                    project = id;
+                }
+                None => {
+                    out.push(format!(
+                        "模块「{}」的项目「{}」列表里没有：这一行先不动",
+                        row.module,
+                        row.project.value.trim()
+                    ));
+                    continue;
+                }
+            }
+        }
+        if project.is_empty() {
+            for cell in [&row.apifox_module, &row.folder, &row.schema_folder, &row.branch] {
+                if cell.filled() && !looks_like_id(cell.value.trim()) {
+                    out.push(format!("「{}」先按名字留着：这一行还没有 Apifox 项目", cell.value.trim()));
+                }
+            }
+            continue;
+        }
+        let lists = listed.entry(project.clone()).or_insert_with(|| Lists::new(&settings, &project));
+        for (which, cell) in [
+            (Which::Module, &mut row.apifox_module),
+            (Which::Endpoint, &mut row.folder),
+            (Which::Schema, &mut row.schema_folder),
+            (Which::Branch, &mut row.branch),
+        ] {
+            fill(&mut out, cell, which, lists);
+        }
+    }
+    Ok(out)
+}
+
+/// The table's 编辑这一行: the questions an upload asks, asked for one module, and written into its
+/// row. The file is left alone until every question is answered — a row half-filled by a dismissed pick
+/// would place the next upload somewhere nobody chose. A row's own answers are read first, so the
+/// questions start where the row stands and its directories are offered as they are today; the cells it
+/// already had are then replaced rather than left alone, which is the difference between this and an
+/// upload. `Ok(None)` is a question the person closed.
+pub fn edit_row(scope: &str, map: &mut Mapping, at: usize) -> Result<Option<String>, Error> {
+    ensure_token()?;
+    let settings = Settings::read(scope)?;
+    settings.usable()?;
+    if at >= map.rows.len() {
+        return Err(Error::Failed("这一行已经不在了：按「重新读取」再看一次".to_string()));
+    }
+    let module = map.rows[at].module.clone();
+    // Which Apifox project this row uploads to: its own cell, then the file's answer for everything,
+    // then the same question an upload asks — whose answer belongs to the whole project, so it is
+    // written there rather than copied into the row by hand.
+    let read = [&map.rows[at].project, &map.project].into_iter().find_map(|cell| {
+        settings
+            .project_id(&cell.value)
+            .or_else(|| settings.project_id(&cell.named))
+            .map(|id| (id.clone(), kept(cell, &id)))
+    });
+    let (project, named) = match read {
+        Some(found) => found,
+        None => match settings.pick_project(None)? {
+            Some(id) => {
+                let top = settings.map.borrow();
+                (id.clone(), kept(&top.project, &id))
+            }
+            None => return Ok(None),
+        },
+    };
+    let answers = Answers {
+        project: project.clone(),
+        decision: Decision::from_id(&map.overwrite).unwrap_or(Decision::Merge),
+        schema_decision: Decision::from_id(&map.schema_overwrite).unwrap_or(Decision::Merge),
+        moved: map.moved == "MOVE",
+    };
+    let mut lists = Lists::new(&settings, &project);
+    let from = settings.pinned(&module, &answers, &mut lists);
+    let asked = match module.is_empty() {
+        true => "全部模块".to_string(),
+        false => module.clone(),
+    };
+    let Some(place) = lists.pick(&asked, &from, true)? else { return Ok(None) };
+    let top = Cell { value: project, named };
+    let row = &mut map.rows[at];
+    row.project = top.clone();
+    for cell in [&mut row.apifox_module, &mut row.folder, &mut row.schema_folder, &mut row.branch] {
+        *cell = Cell::default();
+    }
+    pin(row, &top, &place);
+    Ok(Some(format!(
+        "「{asked}」这一行改好：模块 {} · 接口 {} · 数据模型 {} · 分支 {}",
+        place.said(Which::Module),
+        place.said(Which::Endpoint),
+        place.models_said(),
+        place.said(Which::Branch),
+    )))
+}
+
+/// One answer put right against the list it names. An id that already has its name beside it is the
+/// finished thing and asks nothing; a word, or an id nobody has explained yet, goes to the list. What
+/// the list cannot answer stays as written, since a directory that is not there yet is an answer.
+fn fill(out: &mut Vec<String>, cell: &mut Cell, which: Which, lists: &mut Lists) {
+    let typed = cell.value.trim().to_string();
+    if typed.is_empty() || (looks_like_id(&typed) && !cell.named.trim().is_empty()) {
+        return;
+    }
+    let Some((id, named)) = lists.resolve(&typed, which) else {
+        out.push(format!("{}「{typed}」在 Apifox 里还没有：上传时按新建算", title_of(which)));
+        return;
+    };
+    let id = id.to_string();
+    let named = match named.trim().is_empty() {
+        true => kept(cell, &id),
+        false => named,
+    };
+    cell.set(&id, &named);
+}
+
+/// The name that belongs with an answer: the one already written when the id did not move, the word
+/// that was typed when it did.
+fn kept(cell: &Cell, id: &str) -> String {
+    match cell.value.trim() == id {
+        true => cell.named.trim().to_string(),
+        false => cell.value.trim().to_string(),
+    }
+}
+
+/// What a column of the table is called, for the line that says an answer stayed a word.
+fn title_of(which: Which) -> &'static str {
+    match which {
+        Which::Endpoint => "接口目录",
+        Which::Schema => "数据模型目录",
+        Which::Module => "Apifox 模块",
+        Which::Branch => "分支",
+    }
+}
+
 /// What the settings page says, over the project's own answer file. Nothing is required: a server left
 /// at 公网 SaaS is the public one, an empty import mode leaves that question in the upload, and a
 /// project with no `.openidea/code2api.toml` yet sends every controller to the one target the answers
@@ -408,6 +580,9 @@ struct Settings {
     /// Whether `storage` still holds answers this project has not moved into its file yet. Dropped
     /// with the first answer that is written down, so the file becomes the only memory.
     legacy: Flag<bool>,
+    /// This token's projects, read once: the file may answer with a name instead of a number, and every
+    /// question that reads that answer looks it up in the same list.
+    listed: RefCell<Option<Vec<Project>>>,
 }
 
 impl Settings {
@@ -440,7 +615,40 @@ impl Settings {
             map: RefCell::new(map),
             unwritten: Flag::new(false),
             legacy: Flag::new(legacy),
+            listed: RefCell::new(None),
         })
+    }
+
+    /// The projects this token reaches, read at most once per run. A failure is not remembered: the
+    /// next question may reach the network where this one could not.
+    fn projects(&self) -> Result<Vec<Project>, Error> {
+        if let Some(rows) = self.listed.borrow().as_ref() {
+            return Ok(rows.clone());
+        }
+        let rows = self.list_projects()?;
+        *self.listed.borrow_mut() = Some(rows.clone());
+        Ok(rows)
+    }
+
+    /// What an Apifox project answers with, as an id: a number is one already, a word has to be the one
+    /// project of this token's list that goes by it. Two projects sharing a name is not an answer, and
+    /// an upload that cannot tell them apart asks instead.
+    fn project_id(&self, cell: &str) -> Option<String> {
+        let cell = cell.trim();
+        if cell.is_empty() {
+            return None;
+        }
+        if looks_like_id(cell) {
+            return Some(cell.to_string());
+        }
+        let hit: Vec<Project> = self
+            .projects()
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter(|row| row.name.as_deref().is_some_and(|n| n.trim() == cell))
+            .collect();
+        (hit.len() == 1).then(|| hit[0].id.clone())
     }
 
     /// The row that answers for a module: the most specific one that covers it.
@@ -508,7 +716,7 @@ impl Settings {
                         false => {
                             let asked = match lists.asked.clone() {
                                 Some(asked) => asked,
-                                None => match lists.pick(&route.module, &place)? {
+                                None => match lists.pick(&route.module, &place, false)? {
                                     Some(picked) => picked,
                                     None => return Ok(None),
                                 },
@@ -563,8 +771,8 @@ impl Settings {
             Some(id) => Some((id, cell.named.clone())),
             None => lists.resolve(cell.value.trim(), which),
         };
-        if let Some(id) = row.as_ref().and_then(|row| number(&row.project.value)) {
-            place.project = id.to_string();
+        if let Some(id) = row.as_ref().and_then(|row| self.project_id(&row.project.value)) {
+            place.project = id;
         }
         // 接口导入到 is the page's fallback: a row that names a folder wins over it, and it wins
         // over the question — a person who wrote a directory meant that one.
@@ -728,12 +936,14 @@ impl Settings {
     }
 
     /// Which project to import into: the one this project's file names, else picked from Apifox's list
-    /// and written down.
+    /// and written down. The file may say it by either half of an answer — the number, or the words
+    /// Apifox shows beside it — and a name two projects share is not an answer.
     fn project(&self) -> Result<Option<String>, Error> {
-        if let Some(saved) = self.chosen().filter(|id| looks_like_id(id)) {
-            return Ok(Some(saved));
+        let saved = self.chosen();
+        if let Some(id) = saved.as_deref().and_then(|cell| self.project_id(cell)) {
+            return Ok(Some(id));
         }
-        self.pick_project(None)
+        self.pick_project(saved.as_deref())
     }
 
     /// The Apifox project the file answers with — an id, or a name someone wrote there.
@@ -742,13 +952,14 @@ impl Settings {
         (!value.is_empty()).then_some(value)
     }
 
-    /// A project id as it should be said to a person: with its name when the file carries one beside
-    /// the id, alone when it does not — a name belongs to one project, and saying it for another would
-    /// be a lie.
+    /// A project id as it should be said to a person: with its name when the file carries one, and
+    /// whichever way round the two halves are written — a name belongs to one project, and saying it for
+    /// another would be a lie.
     fn project_label(&self, id: &str) -> String {
         let map = self.map.borrow();
         match &map.project {
             Cell { value, named } if value == id && !named.trim().is_empty() => format!("「{named}」({id})"),
+            Cell { value, named } if named == id && !value.trim().is_empty() => format!("「{}」({id})", value.trim()),
             _ => id.to_string(),
         }
     }
@@ -776,14 +987,15 @@ impl Settings {
     fn forget_project(&self, id: &str) -> bool {
         let named = {
             let map = self.map.borrow();
-            map.project.value == id || map.rows.iter().any(|row| row.project.value == id)
+            let names = |cell: &Cell| cell.value == id || cell.named == id;
+            names(&map.project) || map.rows.iter().any(|row| names(&row.project))
         };
         if !named || id.is_empty() {
             return false;
         }
         self.record(|map| {
             for cell in std::iter::once(&mut map.project).chain(map.rows.iter_mut().map(|row| &mut row.project)) {
-                if cell.value == id {
+                if cell.value == id || cell.named == id {
                     *cell = Cell::default();
                 }
             }
@@ -1334,12 +1546,12 @@ impl<'a> Lists<'a> {
         found.or(want.map(|id| (id, String::new())))
     }
 
-    /// Where a module nobody has placed goes: its 模块, its 接口目录, its 数据模型目录 and its 分支,
-    /// each out of Apifox's own lists. A directory with nothing in it answers itself with the project's
-    /// root, which the go-ahead says out loud; one with a folder to choose is asked, so a batch never
-    /// lands in a directory nobody agreed to. A folder the settings row already pins is not asked
-    /// again. `Ok(None)` is a dismissed question.
-    fn pick(&mut self, module: &str, from: &Placement) -> Result<Option<Placement>, Error> {
+    /// Where a module goes, asked one row at a time: its 模块, its 接口目录, its 数据模型目录 and its
+    /// 分支, each out of Apifox's own lists. A directory with nothing in it answers itself with the
+    /// project's root, which the go-ahead says out loud; one with a folder to choose is asked, so a
+    /// batch never lands in a directory nobody agreed to. A folder the row already pins is not asked
+    /// again unless `again` says the point of the questions is to move it. `Ok(None)` is dismissed.
+    fn pick(&mut self, module: &str, from: &Placement, again: bool) -> Result<Option<Placement>, Error> {
         let mut place = from.clone();
         place.project = self.project.clone();
         let modules = self.tried_modules();
@@ -1364,7 +1576,7 @@ impl<'a> Lists<'a> {
         place.endpoint = id;
         place.named.endpoint = named;
         place.folder = under;
-        if from.schema.is_none() && from.models_folder.is_empty() {
+        if again || (from.schema.is_none() && from.models_folder.is_empty()) {
             let schemas = self.tried_schemas();
             let (id, named, under) =
                 match self.pick_folder("数据模型传到哪个目录", Which::Schema, &schemas, &from.models_folder)?
@@ -1492,6 +1704,7 @@ fn decision_words(decision: Decision) -> &'static str {
 }
 
 /// One Apifox project, as the list names it.
+#[derive(Clone, Debug)]
 struct Project {
     id: String,
     name: Option<String>,
@@ -1768,7 +1981,7 @@ fn refused_project(status: u16, said: &str) -> bool {
 
 /// What happens to an endpoint that already exists in Apifox. The ids are the import API's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Decision {
+pub(crate) enum Decision {
     Merge,
     Overwrite,
     Keep,
@@ -1789,7 +2002,7 @@ impl Decision {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Merge => "智能合并",
             Self::Overwrite => "覆盖所有字段",
@@ -1818,7 +2031,7 @@ impl Decision {
         }
     }
 
-    fn from_id(id: &str) -> Option<Self> {
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 }

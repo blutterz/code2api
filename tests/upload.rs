@@ -3,7 +3,7 @@
 //! where the host puts it — the plugin builds the header with the literal placeholder and never reads
 //! the secret.
 
-use code2api::apifox::{check, choose_project, flat, forget_answers, named, open_mapping, upload};
+use code2api::apifox::{check, choose_project, edit_row, flat, forget_answers, named, open_mapping, upload};
 use code2api::mapping::{Mapping, PATH};
 use code2api::openapi::{Built, document};
 use code2api::route::Route;
@@ -1395,4 +1395,75 @@ fn a_module_or_branch_list_keeps_the_names_worth_reading() {
     let rows = named(&value).into_iter().map(|n| format!("{}#{}", n.name, n.id)).collect::<Vec<_>>();
     assert_eq!(rows, ["默认模块#2806606", "main#1572235"], "a row without an id is not pickable");
     assert_eq!(named(&json!({"message": "no data"})).len(), 0, "an unexpected answer is an empty list");
+}
+
+/// 表格那一行不必手敲：「编辑这一行」问的就是上传时那四个问题，答完格子拿到 id 和名字。
+#[test]
+fn a_row_of_the_table_is_filled_by_the_questions_an_upload_asks() {
+    let mock = answered(&[Some(&["7001"]), Some(&["2185442"])]);
+    wrote(
+        &mock,
+        "project = \"1024\"               # 双本ERP
+[[module]]
+module = \"core\"
+",
+    );
+    listing(&mock, counters(0, 0, 0, 0, json!([])));
+    let mut map = answers(SCOPE);
+    let said = edit_row(SCOPE, &mut map, 0).unwrap().expect("both questions were answered");
+    let row = &map.rows[0];
+    assert_eq!(row.folder.value, "7001", "接口目录 by its id, not by a typed path");
+    assert_eq!(row.folder.named, "根目录/后端", "and the path Apifox shows beside it");
+    assert_eq!(row.schema_folder.value, "2185442");
+    assert!(said.contains("后端") && said.contains("2185442"), "the line says where it landed: {said}");
+    map.store(SCOPE).unwrap();
+    assert_eq!(answers(SCOPE).rows[0].folder.value, "7001", "the file holds what the row was asked");
+    assert_eq!(imports(&mock).len(), 0, "editing a row uploads nothing");
+}
+
+/// A row is only written once: the questions were answered. Closing one mid-way leaves the file
+/// byte-for-byte as it was, since a half-filled row would place the next upload somewhere nobody chose.
+#[test]
+fn closing_the_row_edit_changes_no_answer_at_all() {
+    let mock = answered(&[Some(&["7001"]), None]);
+    wrote(
+        &mock,
+        "project = \"1024\"               # 双本ERP
+[[module]]
+module = \"core\"
+folder = \"后端/erp\"
+",
+    );
+    listing(&mock, counters(0, 0, 0, 0, json!([])));
+    let before = answers(SCOPE);
+    let mut map = before.clone();
+    assert_eq!(edit_row(SCOPE, &mut map, 0).unwrap(), None);
+    assert_eq!(map, before, "the questions ran on a copy");
+    assert_eq!(answers(SCOPE), before, "and the file was never rewritten");
+}
+
+/// A row that uploads to another Apifox project is asked in that project: its directories are that
+/// project's, and the row keeps the id the name it was written with stands for.
+#[test]
+fn a_row_naming_another_project_is_asked_in_that_project() {
+    let mock = answered(&[Some(&["7001"]), Some(&["2185442"])]);
+    wrote(
+        &mock,
+        "project = \"1024\"               # 双本ERP
+[[module]]
+module = \"core\"
+project = \"演示项目\"
+",
+    );
+    listing(&mock, counters(0, 0, 0, 0, json!([])));
+    let mut map = answers(SCOPE);
+    edit_row(SCOPE, &mut map, 0).unwrap().expect("answered");
+    assert_eq!(map.rows[0].project.value, "2048", "the name the row carried became its id");
+    let asked: Vec<Option<String>> = mock
+        .requests()
+        .iter()
+        .filter(|request| request.url.contains("api-detail-folders"))
+        .map(|request| request.headers.iter().find(|(key, _)| key == "X-Project-Id").map(|(_, value)| value.clone()))
+        .collect();
+    assert_eq!(asked, vec![Some("2048".to_string())], "the tree of 「演示项目」, not the file's default");
 }

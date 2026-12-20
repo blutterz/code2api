@@ -12,15 +12,17 @@
 //! the questions asked, the request sent, and the counters that came back.
 //! `mapping` is where those answers live: `.openidea/code2api.toml`, a file in the project, so what
 //! an upload asked once stays readable, editable and clearable instead of locked in a store.
+//! `view` is that file as a table: one row per code module, showing the words Apifox displays with the
+//! ids the file keeps, and writing an edit back after answering a typed name with its id.
 //! `state` is the host end of it: the same scan read through the IDE's file APIs, and the rows the
 //! Endpoints panel shows.
 //!
 //! The findings go where the IDE already looks for them: `[[contributes.endpoints]]` fills its
 //! Endpoints panel, Search Everywhere and `.http` completion, and the `scan` command answers with
 //! what the project serves. The `upload` command takes a controller or a package from the context
-//! menu to an Apifox project. `project`, `check`, `mapping` and `forget` are the settings page's
-//! buttons: which Apifox project this one uploads to, whether the token works, the file the answers
-//! are in, and clearing them all.
+//! menu to an Apifox project. `project`, `check`, `mapping`, `targets` and `forget` are the settings
+//! page's buttons: which Apifox project this one uploads to, whether the token works, the file the
+//! answers are in, the table over it, and clearing them all.
 
 pub mod apifox;
 pub mod config;
@@ -31,17 +33,32 @@ pub mod resolve;
 pub mod route;
 pub mod schema;
 mod state;
+pub mod view;
 
+use mapping::Mapping;
 use openidea_plugin::endpoints::{Endpoint, EndpointsProvider};
+use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, NotificationLevel, Plugin, host, register_plugin};
 use state::{Host, Report};
 
 /// The plugin: the two host surfaces, over one scan. It caches nothing — the host keeps the route
-/// list until a file the manifest names changes, so a copy here could only go stale.
+/// list until a file the manifest names changes, so a copy here could only go stale. Only the table's
+/// own view state (sort, selection, the last thing it said) is carried between renders.
 #[derive(Default)]
-pub struct Code2Api;
+pub struct Code2Api {
+    targets: view::State,
+}
 
 impl Code2Api {
+    /// Writes the table back after an answer landed, and says so when it did not: the file is the
+    /// memory, so a write that failed has to be said out loud rather than shown as an edit that took.
+    fn keep(&mut self, scope: &str, map: &Mapping) {
+        match map.store(scope) {
+            Ok(()) => self.targets.shown(map.clone()),
+            Err(error) => self.targets.say(&format!("写 {} 失败：{error}", mapping::PATH)),
+        }
+    }
+
     /// Reads the project's routes through the host. Needs `project.read`.
     fn report(ctx: &Invocation) -> Result<(Host, Report), Error> {
         let host = Host::open(ctx.project().ok_or("no open project")?)?;
@@ -78,10 +95,80 @@ impl Plugin for Code2Api {
             "forget" => apifox::forget_answers(&state::scope(ctx)?)?,
             "check" => apifox::check(&state::scope(ctx)?)?,
             "mapping" => apifox::open_mapping(&state::scope(ctx)?)?,
+            "targets" => {
+                host::reveal_view(view::ID)?;
+                format!("表格就是 {}：双击一格直接改，填名字会去 Apifox 的列表里对出 ID。", mapping::PATH)
+            }
             other => return Err(Error::Invalid(format!("code2api: unknown command {other}"))),
         }; // The host shows a command's message nowhere, so the answer goes out as a notification.
         host::notify(NotificationLevel::Info, "code2api", &line);
         Ok(None)
+    }
+}
+
+/// The table over `.openidea/code2api.toml`: it shows the file, and every edit goes back into it.
+/// A cell typed as a name is answered with the id Apifox gives it before the file is written, so the
+/// row lands as `名称 (ID)` and the next upload reads a number it does not have to look up again.
+impl Views for Code2Api {
+    fn render(&mut self, view: &str, _viewport: Option<Viewport>, ctx: &Invocation) -> Result<View, Error> {
+        if view != view::ID {
+            return Err(Error::NotFound(view.to_string()));
+        }
+        let scope = state::scope(ctx)?;
+        Ok(match mapping::Mapping::load(&scope) {
+            Ok(map) => {
+                let map = self.targets.taking(map);
+                view::render(&self.targets, &map)
+            }
+            Err(error) => view::broken(&error.to_string()),
+        })
+    }
+
+    fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        if view != view::ID {
+            return Err(Error::NotFound(view.to_string()));
+        }
+        let scope = state::scope(ctx)?;
+        let mut map = match mapping::Mapping::load(&scope) {
+            Ok(map) => map,
+            Err(error) => {
+                // Nothing is written over a file this cannot read; the person editing it is told why.
+                self.targets.say(&error.to_string());
+                host::refresh_view(view::ID);
+                return Ok(());
+            }
+        };
+        match view::edit(&mut self.targets, &mut map, event) {
+            view::Edit::Nothing | view::Edit::Redraw => {}
+            view::Edit::Store => {
+                match apifox::complete(&scope, &mut map) {
+                    Ok(left) if left.is_empty() => {}
+                    Ok(left) => self.targets.say(&left.join("；")),
+                    Err(error) => self.targets.say(&format!("对 Apifox 的列表失败：{error}")),
+                }
+                self.keep(&scope, &map);
+            }
+            // The row is filled by the same questions an upload asks, so nothing here is written until
+            // every one of them is answered.
+            view::Edit::Ask(at) => match apifox::edit_row(&scope, &mut map, at) {
+                Ok(Some(said)) => {
+                    self.targets.say(&said);
+                    self.keep(&scope, &map);
+                }
+                Ok(None) => self.targets.say("问题关掉了，这一行没动"),
+                Err(error) => self.targets.say(&error.to_string()),
+            },
+            view::Edit::Open => match apifox::open_mapping(&scope) {
+                Ok(said) => self.targets.say(&said),
+                Err(error) => self.targets.say(&error.to_string()),
+            },
+            view::Edit::Clear => match apifox::forget_answers(&scope) {
+                Ok(said) => self.targets.say(&said),
+                Err(error) => self.targets.say(&error.to_string()),
+            },
+        }
+        host::refresh_view(view::ID);
+        Ok(())
     }
 }
 
@@ -92,4 +179,4 @@ impl EndpointsProvider for Code2Api {
     }
 }
 
-register_plugin!(Code2Api, endpoints);
+register_plugin!(Code2Api, endpoints, views);
