@@ -1,11 +1,11 @@
 id = "local.code2api"
 name = "code2api"
-version = "0.2.2"
+version = "0.2.3"
 description = "不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。常量路径、模块前缀、泛型与继承、@ignore 规则都按源码里的写法算。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "上传不再用全局的 Apifox 项目 ID：项目列表直接读 Apifox，可搜索，选一次按打开的工程记住，切项目不会传错地方。「选择上传到哪个 Apifox 项目」「测试 Apifox 令牌」「清除记住的 Apifox 答案」放进工具菜单，也能用查找操作搜 code2api：独立设置窗口不渲染插件的提问和通知，设置页上的按钮点了没有任何反馈。「匹配到相同接口时」改成下拉。数据模型照旧：请求体与响应类型展开成 components/schemas，泛型按实参解析、继承字段合并。"
+change-notes = "「选择 Apifox 项目」「测试令牌」「清除记住的答案」回到 Code2Api 设置页：IDE 已经会在独立设置窗口里渲染插件的提问和通知。这三个同时留在命令面板和工具菜单里，旧版 IDE 从那里用。上传的项目列表直接读 Apifox，可搜索，选一次按打开的工程记住，切项目不会传错地方。数据模型照旧：请求体与响应类型展开成 components/schemas，泛型按实参解析、继承字段合并。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -26,7 +26,7 @@ storage = "按打开的工程记住 Apifox 项目选择和导入方式，免得�
 [[contributes.secrets]]
 name = "apifox_token"
 label = "Apifox 访问令牌"
-description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。选哪个 Apifox 项目、令牌是否可用：工具菜单里搜 code2api。"
+description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。选哪个 Apifox 项目、令牌是否可用：这个页面上的三个按钮，或工具菜单里搜 code2api。"
 
 # The page the upload reads its answers from, and where the token field shows up.
 [contributes.settings]
@@ -36,6 +36,21 @@ title = "Code2Api"
 id = "upload"
 title = "上传到 Apifox"
 schema = "settings.upload.json"
+
+# The page asks and answers, so its buttons need an IDE that renders a plugin's prompts and
+# notifications in the standalone Settings window. The same three stay registered as commands,
+# so the palette and the Tools menu work wherever the plugin is installed.
+[[contributes.settings.pages.actions]]
+title = "选择 Apifox 项目"
+command = "project"
+
+[[contributes.settings.pages.actions]]
+title = "测试令牌"
+command = "check"
+
+[[contributes.settings.pages.actions]]
+title = "清除记住的答案"
+command = "forget"
 
 [[contributes.commands]]
 id = "scan"
@@ -47,11 +62,8 @@ id = "upload"
 title = "code2api: 上传到 Apifox"
 category = "code2api"
 
-# These three are not settings-page buttons on purpose: released IDE versions render a plugin's
-# prompts and notifications nowhere in the standalone Settings window, so a button that asks a
-# question silently does nothing there — and its unanswered question then blocks every later
-# command until the app restarts. A page action's returned message is thrown away as well.
-# Run them from the palette, or from the Tools menu; both work in every window.
+# Also reachable from the palette and the Tools menu, which work in every window and on older
+# IDE builds that render a settings page's prompts nowhere.
 [[contributes.commands]]
 id = "project"
 title = "code2api: 选择上传到哪个 Apifox 项目"

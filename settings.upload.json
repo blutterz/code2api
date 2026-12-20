@@ -37,7 +37,7 @@
         {
           "value": "ASK",
           "label": "每次问我",
-          "description": "第一次回答后记住；用工具菜单里的「code2api: 清除记住的 Apifox 答案」可以重新问"
+          "description": "第一次回答后记住；用本页的「清除记住的答案」可以重新问"
         },
         {
           "value": "AUTO_MERGE",
