@@ -1,7 +1,7 @@
 # code2api
 
-不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表，列进 IDE 的
-Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。
+不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和它们的
+请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。
 
 ## 解决的是哪几件麻烦事
 
@@ -21,7 +21,27 @@ Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。
   路径里的常量引用和 `${...}` 占位符按源码解析。
 - 模块前缀读每个模块自己的 `application*.yml|yaml|properties`、`bootstrap*`。
 - 结果进 IDE 的 Endpoints 面板，按 `plugin.toml` 里声明的文件变更重扫。
-- 文档注释（Java 的 `/** */`、Kotlin 的 `///`）进接口摘要与参数说明。
+- 文档注释（Java 的 `/** */`、Kotlin 的 `///`）进接口摘要与参数说明；没有 `@Tag` 时，
+  类自己的文档注释就是分组名——控制器写成中文注释的工程不用再补注解。
+- `@Operation(hidden = true)` 和 `@ignore` 一样把接口挡在文档外，私有方法不参与；
+  `@Deprecated("该接口已废弃")` 的原因写进描述，不只是打一个废弃标记。
+
+**数据模型**
+
+- 请求体和响应类型展开成 `components/schemas`，接口里以 `$ref` 引用。
+- 泛型按实参展开：`R<IPage<AssetVO>>` 生成 `RIPageAssetVO`，其中 `data.records` 指向 `AssetVO`，
+  分页形状（`records`/`total`/`size`/`current`/`pages`）来自 MyBatis-Plus 的真实字段。
+- 继承链上的字段一起进模型，父类的必填约束不会被子类抹掉。
+- Jackson 决定字段：`@JsonProperty`、`@JsonIgnore`、`@JsonInclude`、`@JsonAlias`、
+  `@JsonIgnoreProperties`。
+- 校验注解变成约束：`@NotNull` / `@NotBlank` → `required`，`@Size` / `@Min` / `@Max` /
+  `@Pattern` → `maxLength`、`minimum`、`pattern` 等。
+- Swagger / OpenAPI 注解优先于源码：`@Schema`、`@Parameter(description, example, hidden)`、
+  `@ParameterObject`、`@Operation`、`@Tag`、`@ApiResponse`、`@Hidden`。
+- Kotlin 的写法都认：data class 构造参数上的 KDoc 进字段说明；`fun a() = b.a()` 这类只写
+  「调用谁」的函数，返回类型从它调用的 service 里读，并按那个文件的 import 解析；
+  `val x: T get() = …`、伴生对象、接口里没有方法体的成员都不丢。
+- 读不到源码的类型不编：原样保留写下的名字，并列出未解析项，不会凭空生成一个结构。
 
 **忽略规则**
 
@@ -51,10 +71,10 @@ Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。
 
 ## 还不做
 
-- 数据模型：`$ref` 展开、SchemaRegistry、Jackson `@JsonProperty`、校验注解、Swagger 注解的字段
-  说明——现在请求/响应类型只按源码类型名生成骨架。
 - WebFlux、Feign、JAX-RS，编辑器行内 gutter 标记。
 - 直接发 HTTP 调试。
+- 只看得到项目里的源码：纯 jar 依赖的类保留写下的全限定名，字段要源码里有才会展开；
+  只打开单个模块时，别的模块的类型同样读不到，文档会写明而不是留空。
 - 上架插件市场：id 仍是 `local.code2api`，正式签名发布时会换成 `<publisher>.code2api`。
 
 ## 安装
