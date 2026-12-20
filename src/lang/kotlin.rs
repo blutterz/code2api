@@ -182,7 +182,9 @@ fn fun(ctx: &Ctx<'_>, at: usize, to: usize, lead: Lead) -> (Option<Member>, usiz
         f.body = Some(ctx.text(k + 1, end));
         end
     } else {
-        end_of_clause(ts, k, to)
+        // An interface member has no body: the clause stopped at its return type, and reading to the
+        // end of the line would step over the declaration that follows it.
+        k
     };
     (Some(Member::Fn(f)), next)
 }

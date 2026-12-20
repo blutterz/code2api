@@ -272,7 +272,8 @@ fn components(ctx: &Ctx<'_>, class: &mut ClassDecl, ctor: Option<(usize, usize)>
         return;
     }
     let ts = ctx.ts();
-    for arg in super::common::args(ts, open + 1, close, ctx.kotlin) {
+    for part in super::common::split_commas(ts, open + 1, close) {
+        let arg = super::common::one_arg(ts, part.0, part.1, ctx.kotlin);
         let Some(at) = arg.name_at else { continue };
         let Some(name) = arg.name.clone() else { continue };
         let mutable = arg.binding.as_deref() == Some("var");
@@ -280,6 +281,9 @@ fn components(ctx: &Ctx<'_>, class: &mut ClassDecl, ctor: Option<(usize, usize)>
         p.ty = arg.ty.clone();
         p.anns = arg.anns.clone();
         p.initializer = arg.default.clone();
+        // A data class documents its components above each parameter, exactly as it documents a
+        // property in the body; the reader had been dropping the one and keeping the other.
+        p.doc = ctx.doc(part.0);
         p.readonly = kind == ClassKind::Record || !mutable;
         p.setter = kind != ClassKind::Record && mutable;
         p.getter = true;

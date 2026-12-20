@@ -349,3 +349,44 @@ fn a_doc_paragraph_marker_is_not_part_of_the_text() {
     assert_eq!(doc.summary, "一。");
     assert_eq!(doc.describe(), "一。\n\n二段\n\n三段", "the `*` that only marks a new paragraph is dropped");
 }
+/// The shape `eairp`'s services are written in: functions named without bodies, one per line. The
+/// clause after a bodyless `fun` reached into the declaration below it and dropped every other one.
+#[test]
+fn a_kotlin_interface_keeps_every_bodyless_member() {
+    let src = "package com.x\n\
+               interface S {\n\
+                   fun a(): String\n\
+                   fun b(): Int\n\
+                   fun c(): Long\n\
+               }\n";
+    let c = class(src, true);
+    assert_eq!(c.fns().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert_eq!(
+        c.fns().map(|f| f.ret.clone().map(|t| t.display()).unwrap_or_default()).collect::<Vec<_>>(),
+        ["String", "Int", "Long"],
+        "each one keeps the type it declares"
+    );
+}
+
+/// The reported Kotlin shape: a data class documents each component above it, the way it documents a
+/// property in the body. Only the body's comments reached the model.
+#[test]
+fn a_data_class_documents_the_parameters_of_its_constructor() {
+    let src = "package com.x\n\
+               @NoArg\n\
+               data class Query(\n\
+                   /**\n\
+                    * 主键\n\
+                    */\n\
+                   var id: Long? = null,\n\
+                   /** 名称 */\n\
+                   var name: String? = null,\n\
+               ) {\n\
+                   /** 页码 */\n\
+                   var pageNum: Int = 1\n\
+               }\n";
+    let c = class(src, true);
+    assert_eq!(prop(&c, "id").summary(), Some("主键"));
+    assert_eq!(prop(&c, "name").summary(), Some("名称"), "a one-line comment says as much as a block");
+    assert_eq!(prop(&c, "pageNum").summary(), Some("页码"), "as one written in the body");
+}
