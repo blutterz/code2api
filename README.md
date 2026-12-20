@@ -30,7 +30,8 @@
 
 - 请求体和响应类型展开成 `components/schemas`，接口里以 `$ref` 引用。
 - 泛型按实参展开：`R<IPage<AssetVO>>` 生成 `RIPageAssetVO`，其中 `data.records` 指向 `AssetVO`，
-  分页形状（`records`/`total`/`size`/`current`/`pages`）来自 MyBatis-Plus 的真实字段。
+  分页形状（`records`/`total`/`size`/`current`/`pages`）来自 MyBatis-Plus 的真实字段；写成实现类
+  `R<Page<AssetVO>>` 同样展开，不会留一个读不到源码的名字。
 - 继承链上的字段一起进模型，父类的必填约束不会被子类抹掉。
 - Jackson 决定字段：`@JsonProperty`、`@JsonIgnore`、`@JsonInclude`、`@JsonAlias`、
   `@JsonIgnoreProperties`。

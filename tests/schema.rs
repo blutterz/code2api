@@ -226,6 +226,26 @@ fn a_paged_library_type_keeps_its_item_type() {
 }
 
 #[test]
+fn the_concrete_mybatis_plus_page_answers_the_interface_it_implements() {
+    let mut all = files();
+    all.push((
+        "m/src/main/java/com/x/Paging.java",
+        "package com.x;\n\
+         import com.baomidou.mybatisplus.extension.plugins.pagination.Page;\n\
+         public class Paging { Page<User> rows; }\n",
+    ));
+    let (one, parts) = read_in(&all, "Page<User>", "com.x.Paging");
+    assert_eq!(
+        one["properties"]["records"],
+        json!({ "type": "array", "items": { "$ref": "#/components/schemas/User" } }),
+        "the implementation class is the same page the interface describes, not an unresolved name"
+    );
+    assert_eq!(one["properties"]["total"], json!({ "type": "integer", "format": "int64" }));
+    assert_eq!(one["properties"]["pages"], json!({ "type": "integer", "format": "int64" }));
+    assert!(parts["User"].get("properties").is_some(), "the item type is still filed as a model");
+}
+
+#[test]
 fn a_type_no_one_declares_says_so_instead_of_passing_as_a_shape() {
     let (one, parts) = read("Unknown", "com.x.Doc");
     assert_eq!(one, json!({ "description": "Unknown：项目里没有这个类型" }));

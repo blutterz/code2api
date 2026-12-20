@@ -583,7 +583,10 @@ impl<'a, 'b> Registry<'a, 'b> {
                     "number": { "type": "integer", "format": "int32" }
                 }
             }),
-            "com.baomidou.mybatisplus.core.metadata.IPage" => json!({
+            // The concrete class answers the same fields as the interface it implements: a handler
+            // returning `Page<T>` says the same JSON as one returning `IPage<T>`.
+            "com.baomidou.mybatisplus.core.metadata.IPage"
+            | "com.baomidou.mybatisplus.extension.plugins.pagination.Page" => json!({
                 "type": "object",
                 "description": "MyBatis-Plus 的分页结果",
                 "properties": {
