@@ -131,7 +131,8 @@ fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
     let mut plugin = Code2Api;
     plugin.run_command("upload", &mock.invocation(), None).unwrap();
     let uploaded = |n: usize| {
-        let sent = &mock.requests()[n];
+        let mut sent: Vec<_> = mock.requests().into_iter().filter(|r| r.url.contains("import-openapi")).collect();
+        let sent = sent.remove(n);
         let envelope: Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
         let doc: Value = serde_json::from_str(envelope["input"].as_str().unwrap()).unwrap();
         assert_eq!(doc["info"]["title"], json!("project"), "named after the project folder");

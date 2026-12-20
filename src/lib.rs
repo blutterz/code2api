@@ -16,8 +16,8 @@
 //! The findings go where the IDE already looks for them: `[[contributes.endpoints]]` fills its
 //! Endpoints panel, Search Everywhere and `.http` completion, and the `scan` command answers with
 //! what the project serves. The `upload` command takes a controller or a package from the context
-//! menu to an Apifox project. `check` and `forget` are the settings page's buttons: whether the
-//! token works, and dropping the answers an upload remembered.
+//! menu to an Apifox project. `project`, `check` and `forget` are the settings page's buttons: which
+//! Apifox project this one uploads to, whether the token works, and dropping the answers remembered.
 
 pub mod apifox;
 pub mod config;
@@ -54,12 +54,16 @@ impl Plugin for Code2Api {
                 let (host, mut report) = Self::report(ctx)?;
                 let routes = host.scoped(&report.routes, &ctx.selected_paths());
                 let name = host.name().to_string();
+                let scope = host.scope().to_string();
                 // The document is built inside the upload, after the settings' folder is known, from
                 // the project this scan already parsed.
-                apifox::upload(&routes, &name, &mut |list, under| report.document(list, &name, under))?
+                apifox::upload(&scope, &routes, &name, &mut |list, under| report.document(list, &name, under))?
             }
-            "forget" => apifox::forget_answers(),
-            "check" => apifox::check()?,
+            // The three settings-page buttons: which Apifox project, whether the token works, and
+            // dropping the answers this project remembered.
+            "project" => apifox::choose_project(&state::scope(ctx)?)?,
+            "forget" => apifox::forget_answers(&state::scope(ctx)?),
+            "check" => apifox::check(&state::scope(ctx)?)?,
             other => return Err(Error::Invalid(format!("code2api: unknown command {other}"))),
         }; // The host shows a command's message nowhere, so the answer goes out as a notification.
         host::notify(NotificationLevel::Info, "code2api", &line);

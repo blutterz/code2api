@@ -54,9 +54,9 @@ impl Outcome {
         self.failed == 0 && self.errors.is_empty()
     }
 
-    /// The counters of one import answer, or the reason the answer cannot be read. `asked_for` is
-    /// whether the project id came from the settings page rather than from a question.
-    fn read(response: &HttpResponse, from_settings: bool) -> Result<Self, Error> {
+    /// The counters of one import answer, or the reason the answer cannot be read. `scope` is the
+    /// opened project, whose remembered project id is dropped when it cannot be written to.
+    fn read(response: &HttpResponse, scope: &str) -> Result<Self, Error> {
         let text = response.text();
         if !matches!(response.status, 200..=299) {
             let said = refused(response);
@@ -66,14 +66,9 @@ impl Outcome {
                 hint.push_str("（Apifox 的开放 API 版本号变了，插件需要跟上）");
             }
             // A project this token cannot write to is not worth keeping: remembered, it would make
-            // every later upload fail the same way. An id the user typed into the settings page is
-            // theirs to fix, and clearing it behind them would lose what they wrote.
-            if refused_project(response.status, &said) {
-                if from_settings {
-                    hint.push_str("（要换项目：设置 › 插件 › Code2Api › 上传到 Apifox）");
-                } else if forget(PROJECT_KEY) {
-                    hint.push_str("（已记住的项目 ID 已清除，下次上传会重新问）");
-                }
+            // every later upload fail the same way.
+            if refused_project(response.status, &said) && (forget(&project_key(scope)) || forget(LEGACY_PROJECT_KEY)) {
+                hint.push_str("（本项目记住的项目 ID 已清除，下次上传会重新选）");
             }
             return Err(Error::Failed(format!("Apifox 返回 {}：{said}{hint}", response.status)));
         }
@@ -121,7 +116,13 @@ impl Outcome {
 /// Uploads `routes` as one OpenAPI document, asking the questions the settings left open, and
 /// answers the line to show when it finished. `build` turns the routes and the folder into the
 /// document: the caller owns the parsed project, this module only sends what it is handed.
-pub fn upload(routes: &[Route], title: &str, build: &mut dyn FnMut(&[Route], &str) -> Built) -> Result<String, Error> {
+/// `scope` is the opened project's root, which is what a remembered answer belongs to.
+pub fn upload(
+    scope: &str,
+    routes: &[Route],
+    title: &str,
+    build: &mut dyn FnMut(&[Route], &str) -> Built,
+) -> Result<String, Error> {
     if routes.is_empty() {
         return Ok("这个范围内没有扫描到接口。".to_string());
     }
@@ -131,7 +132,7 @@ pub fn upload(routes: &[Route], title: &str, build: &mut dyn FnMut(&[Route], &st
     let task = host::begin_task("上传接口到 Apifox", true);
     task.report(1, Some(4), Some("生成 OpenAPI 文档"));
     let built = build(routes, &settings.folder);
-    let Some(target) = settings.ask(routes.len(), built.skipped.len(), title)? else {
+    let Some(target) = settings.ask(scope, routes.len(), built.skipped.len(), title)? else {
         return Ok("已取消上传。".to_string());
     };
     if task.is_cancelled() {
@@ -141,7 +142,7 @@ pub fn upload(routes: &[Route], title: &str, build: &mut dyn FnMut(&[Route], &st
     let outcome = match host::fetch(&settings.import_request(&built.doc, &target)) {
         Ok(response) => {
             task.report(3, Some(4), Some("读取结果"));
-            Outcome::read(&response, target.from_settings)?
+            Outcome::read(&response, scope)?
         }
         // The host drops an in-flight request once the task's cancel button is pressed.
         Err(Error::Cancelled) => return Ok("已取消上传。".to_string()),
@@ -179,9 +180,9 @@ fn ensure_token() -> Result<(), Error> {
     )))
 }
 
-/// Checks the token the way the panel's button means: is it accepted, and can the project named in
-/// the settings be reached with it? Two small reads, and nothing is written either way.
-pub fn check() -> Result<String, Error> {
+/// Checks the token the way the panel's button means: is it accepted, and can this project's
+/// Apifox project be reached with it? Two small reads, and nothing is written either way.
+pub fn check(scope: &str) -> Result<String, Error> {
     ensure_token()?;
     let settings = Settings::read();
     settings.usable()?;
@@ -194,15 +195,46 @@ pub fn check() -> Result<String, Error> {
         Some(name) => format!("令牌有效：{}。", name.trim()),
         None => "令牌有效：Apifox 认这个令牌。".to_string(),
     };
-    if let Some(project) = settings.project.as_ref().filter(|id| looks_like_id(id)) {
-        settings.get(&format!("/api/v1/projects/{project}/settings"), Some(project))?;
-        line.push_str(&format!("项目 {project} 也可以访问。"));
+    // The chosen project lives in the plugin's own store, which the settings page cannot show, so
+    // this button is also where the answer for this project is visible.
+    match remembered(&project_key(scope)) {
+        Some(id) if looks_like_id(&id) => {
+            settings.get(&format!("/api/v1/projects/{id}/settings"), Some(&id))?;
+            let name = settings
+                .list_projects()
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|row| row.id == id).and_then(|row| row.name));
+            line.push_str(&match name {
+                Some(name) => format!("本项目上传到「{name}」({id})，可以访问。"),
+                None => format!("项目 {id} 也可以访问。"),
+            });
+        }
+        _ => line.push_str("本项目还没有选择 Apifox 项目：点「选择 Apifox 项目」，或上传时选。"),
     }
     Ok(line)
 }
 
+/// Lists this token's Apifox projects and lets the user pick one for the opened project. The panel's
+/// button: what was chosen before is offered again, so pressing it is also how you see the answer.
+pub fn choose_project(scope: &str) -> Result<String, Error> {
+    ensure_token()?;
+    let settings = Settings::read();
+    settings.usable()?;
+    let before = remembered(&project_key(scope));
+    let chosen = settings.pick_project(scope, before.as_deref())?;
+    Ok(match chosen {
+        Some(id) => format!("本项目的接口上传到 Apifox 项目 {id}。"),
+        None => match before {
+            Some(id) => format!("未更改，本项目仍上传到 Apifox 项目 {id}。"),
+            None => "没有选择项目：上传时会再问。".to_string(),
+        },
+    })
+}
+
 /// What the settings page says. Nothing is required: a server left at 公网 SaaS is the public one,
-/// and an empty project or import mode leaves that question in the upload, as before.
+/// and an empty import mode leaves that question in the upload, as before. Which Apifox project an
+/// upload goes to is deliberately **not** here — the page has one scope per plugin, so a project id
+/// written there would file a different project's interfaces in it.
 #[derive(Clone, Debug, Default)]
 struct Settings {
     base: String,
@@ -210,7 +242,6 @@ struct Settings {
     /// setting stops an upload: sending the token to the public site instead would file this
     /// project's interfaces in an Apifox the user never chose.
     unusable: Option<String>,
-    project: Option<String>,
     folder: String,
     mode: Option<Decision>,
 }
@@ -224,11 +255,9 @@ impl Settings {
             (true, None) => (SAAS.to_string(), Some(url.clone())),
             (false, _) => (SAAS.to_string(), None),
         };
-        let project = trimmed("projectId");
         Self {
             base,
             unusable,
-            project: (!project.is_empty()).then_some(project),
             folder: trimmed("folder").trim_matches('/').to_string(),
             mode: Decision::from_id(&trimmed("overwrite")),
         }
@@ -253,11 +282,11 @@ impl Settings {
     /// The questions still open, in order: which project, how to treat an endpoint that already
     /// exists, and the go-ahead. `Ok(None)` when the user dismissed one of them — they meant to
     /// stop, and reporting that back as a failure would say something that did not happen.
-    fn ask(&self, count: usize, skipped: usize, title: &str) -> Result<Option<Target>, Error> {
-        let Some((project, from_settings)) = self.project()? else {
+    fn ask(&self, scope: &str, count: usize, skipped: usize, title: &str) -> Result<Option<Target>, Error> {
+        let Some(project) = self.project(scope)? else {
             return Ok(None);
         };
-        let Some(decision) = self.decision()? else {
+        let Some(decision) = self.decision(scope)? else {
             return Ok(None);
         };
         let mut asked = format!(
@@ -276,48 +305,69 @@ impl Settings {
         if skipped > 0 {
             asked.push_str(&format!("{skipped} 个路径含未解析的占位符，这次不会上传。"));
         }
-        Ok(if host::confirm("上传到 Apifox", &asked)? {
-            Some(Target { project, decision, from_settings })
-        } else {
-            None
-        })
+        Ok(if host::confirm("上传到 Apifox", &asked)? { Some(Target { project, decision }) } else { None })
     }
 
-    /// Which project to import into: the one the settings name, else the remembered answer, else
-    /// asked once and remembered after.
-    fn project(&self) -> Result<Option<(String, bool)>, Error> {
-        if let Some(id) = &self.project {
-            if !looks_like_id(id) {
-                // The only place it can be corrected, and the reason it is wrong right there.
-                let _ = host::open_settings(Some(PAGE));
-                return Err(Error::Invalid(format!("设置里的 {id:?} 不是项目 ID：项目 ID 只有数字")));
-            }
-            return Ok(Some((id.clone(), true)));
+    /// Which project to import into: the one chosen for this project before, else picked from
+    /// Apifox's list and remembered.
+    fn project(&self, scope: &str) -> Result<Option<String>, Error> {
+        if let Some(saved) = remembered(&project_key(scope)).filter(|id| looks_like_id(id)) {
+            return Ok(Some(saved));
         }
-        if let Some(saved) = remembered(PROJECT_KEY)
-            && looks_like_id(&saved)
-        {
-            return Ok(Some((saved, false)));
+        self.pick_project(scope, None)
+    }
+
+    /// The list of projects this token reaches, in a quick pick you can type into. Chosen ids are
+    /// remembered for `scope` only; `current` is what this project answered last time, said in the
+    /// title. A list that cannot be read leaves the id to type, since an upload should not stop
+    /// because one small call failed — except when it failed on a permission, which no typed id can
+    /// work around. `Ok(None)` is a dismissed question, which stops the upload.
+    fn pick_project(&self, scope: &str, current: Option<&str>) -> Result<Option<String>, Error> {
+        let listed = match self.list_projects() {
+            Ok(rows) => rows,
+            Err(error) if refused_permission(&error) => return Err(error),
+            Err(_) => Vec::new(),
+        };
+        if listed.is_empty() {
+            return self.type_project_id(scope, current);
         }
-        let Some(answer) = host::input("Apifox 项目 ID（在网页版的项目设置里可以看到）", None)?
-        else {
+        let title = match current {
+            Some(id) => format!("上传到哪个 Apifox 项目（当前 {id}）"),
+            None => "上传到哪个 Apifox 项目".to_string(),
+        };
+        let items: Vec<PickItem> = listed.iter().map(Project::item).collect();
+        let Some(chosen) = host::pick(&title, &items)? else {
+            return Ok(None);
+        };
+        remember(&project_key(scope), &chosen);
+        Ok(Some(chosen))
+    }
+
+    /// The fallback: type an id, as before the list existed. Says why it is asking.
+    fn type_project_id(&self, scope: &str, current: Option<&str>) -> Result<Option<String>, Error> {
+        let mut title = "Apifox 项目 ID（在网页版的项目设置里可以看到）".to_string();
+        title.push_str(&match current {
+            Some(id) => format!("，当前是 {id}，回车沿用"),
+            None => "，选一次之后记住".to_string(),
+        });
+        let Some(answer) = host::input(&title, current)? else {
             return Ok(None);
         };
         let answer = answer.trim().to_string();
         if !looks_like_id(&answer) {
             return Err(Error::Invalid(format!("{answer:?} 不是项目 ID：项目 ID 只有数字")));
         }
-        remember(PROJECT_KEY, &answer);
-        Ok(Some((answer, false)))
+        remember(&project_key(scope), &answer);
+        Ok(Some(answer))
     }
 
     /// How an endpoint that already exists is treated: the mode the settings name, else the
     /// remembered choice, else asked once and remembered after.
-    fn decision(&self) -> Result<Option<Decision>, Error> {
+    fn decision(&self, scope: &str) -> Result<Option<Decision>, Error> {
         if let Some(mode) = self.mode {
             return Ok(Some(mode));
         }
-        if let Some(id) = remembered(DECISION_KEY)
+        if let Some(id) = remembered(&decision_key(scope))
             && let Some(chosen) = Decision::from_id(&id)
         {
             return Ok(Some(chosen));
@@ -332,7 +382,7 @@ impl Settings {
         let Some(chosen) = Decision::from_id(&chosen) else {
             return Ok(None);
         };
-        remember(DECISION_KEY, chosen.id());
+        remember(&decision_key(scope), chosen.id());
         Ok(Some(chosen))
     }
 
@@ -379,6 +429,36 @@ impl Settings {
             .map_err(|_| Error::Failed(format!("Apifox 的返回不是 JSON：{}", clip(&response.text()))))
     }
 
+    /// The projects this token reaches. Not project-scoped, so no `X-Project-Id`.
+    fn list_projects(&self) -> Result<Vec<Project>, Error> {
+        let value = self.get("/api/v1/user-projects", None)?;
+        Ok(value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let id = match row.get("id")? {
+                            Value::String(id) => id.clone(),
+                            Value::Number(id) => id.to_string(),
+                            _ => return None,
+                        };
+                        let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
+                        Some(Project {
+                            id,
+                            name: text("name").filter(|name| !name.trim().is_empty()),
+                            team: row
+                                .get("team")
+                                .and_then(|t| t.get("name"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// Headers every call to Apifox carries, including the placeholder the host fills with the
     /// token. This is the only place the `Authorization` header is built.
     fn signed(&self, request: HttpRequest) -> HttpRequest {
@@ -393,13 +473,56 @@ impl Settings {
 struct Target {
     project: String,
     decision: Decision,
-    /// Whether the id came from the settings page: a refusal then names the page instead of
-    /// discarding what the user typed there.
-    from_settings: bool,
 }
 
-const PROJECT_KEY: &str = "apifox.project";
-const DECISION_KEY: &str = "apifox.overwrite";
+/// One Apifox project, as the list names it.
+struct Project {
+    id: String,
+    name: Option<String>,
+    team: Option<String>,
+}
+
+impl Project {
+    /// The row in the quick pick. The id is in the label so typing it filters by it too, and it is
+    /// what stays visible once a project's name is one of several the same.
+    fn item(&self) -> PickItem {
+        let label = match &self.name {
+            Some(name) => format!("{name} ({})", self.id),
+            None => self.id.clone(),
+        };
+        match &self.team {
+            Some(team) if !team.trim().is_empty() => {
+                PickItem::new(&self.id, &label).description(&format!("团队 {team}"))
+            }
+            _ => PickItem::new(&self.id, &label),
+        }
+    }
+}
+
+/// Answers remembered before the project id left the settings page; `forget` clears these too.
+const LEGACY_PROJECT_KEY: &str = "apifox.project";
+const LEGACY_DECISION_KEY: &str = "apifox.overwrite";
+
+/// A remembered answer belongs to one opened project: `storage` is shared by every project, and a
+/// project id that carries over is an interface filed in the wrong place.
+fn project_key(scope: &str) -> String {
+    namespaced("project", scope)
+}
+
+fn decision_key(scope: &str) -> String {
+    namespaced("overwrite", scope)
+}
+
+/// Keys are capped at 256 bytes, so a deep path gives up its front — which says least about which
+/// project a root is.
+fn namespaced(name: &str, scope: &str) -> String {
+    let mut out = format!("{name}@{}", scope.trim_start_matches('/'));
+    while out.len() > 250 {
+        let Some(cut) = out.find('/') else { break };
+        out = format!("{name}@{}", &out[cut + 1..]);
+    }
+    out
+}
 
 /// A setting as written, without the space around it.
 fn trimmed(key: &str) -> String {
@@ -469,21 +592,27 @@ fn forget(key: &str) -> bool {
     had
 }
 
-/// Forgets which Apifox project to import into and how to treat what already exists, so the next
-/// upload asks again. The settings page outranks both, so that is where a written answer is changed.
-pub fn forget_answers() -> String {
+/// Forgets, for the opened project, which Apifox to import into and how to treat what already
+/// exists, so the next upload asks again.
+pub fn forget_answers(scope: &str) -> String {
     let mut cleared = Vec::new();
-    if forget(PROJECT_KEY) {
+    if forget(&project_key(scope)) || forget(LEGACY_PROJECT_KEY) {
         cleared.push("项目 ID");
     }
-    if forget(DECISION_KEY) {
+    if forget(&decision_key(scope)) || forget(LEGACY_DECISION_KEY) {
         cleared.push("导入方式");
     }
     if cleared.is_empty() {
-        "没有记住过 Apifox 项目 ID 和导入方式，下次上传会照常问。".to_string()
+        "这个项目没有记住过 Apifox 项目 ID 和导入方式，下次上传会照常问。".to_string()
     } else {
-        format!("已清除记住的{}，下次上传会重新问。", cleared.join("、"))
+        format!("已清除本项目记住的{}，下次上传会重新问。其它工程的答案不变。", cleared.join("、"))
     }
+}
+
+/// Whether an error says the network permission was refused. Asking for an id then would be cruel:
+/// the upload would stop the same way, and the page where it is allowed is already open.
+fn refused_permission(error: &Error) -> bool {
+    matches!(error, Error::Denied(_)) || error.to_string().contains("权限")
 }
 
 /// Whether a refusal is about the project rather than the token or the document: the id is not a

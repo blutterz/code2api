@@ -10,7 +10,7 @@ use crate::openapi::{self, Built};
 use crate::resolve::{Classes, Config, Index, Sources, is_build_output};
 use crate::route::{Route, scan};
 use openidea_plugin::endpoints::Endpoint;
-use openidea_plugin::{Error, Location, Position, Project, Range};
+use openidea_plugin::{Error, Invocation, Location, Position, Project, Range};
 use std::collections::BTreeSet;
 
 /// Source files read per project. Past this a scan keeps the files it listed and says so, rather
@@ -108,6 +108,12 @@ impl Host {
         self.root.rsplit('/').next().unwrap_or(&self.root)
     }
 
+    /// What a remembered answer belongs to. `storage` is shared by every project, so an upload's
+    /// answers are keyed by this.
+    pub fn scope(&self) -> &str {
+        &self.root
+    }
+
     /// The routes a right-click covers: one controller's, one package's, or — with nothing selected
     /// — the whole project's. A path is matched as a file or as a directory, whichever it is.
     pub fn scoped(&self, routes: &[Route], selected: &[String]) -> Vec<Route> {
@@ -188,6 +194,13 @@ impl Sources for Host {
 /// spells the root.
 fn normalized(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_string()
+}
+
+/// The window's project root, without listing a single file: what an upload's answers are
+/// remembered under. The settings page's buttons need it and nothing else of the project.
+pub fn scope(ctx: &Invocation) -> Result<String, Error> {
+    let project = ctx.project().ok_or("没有打开的工程：先打开一个再试")?;
+    Ok(normalized(&project.root()?))
 }
 
 /// Whether the host takes a route at all: a path written as an endpoint, and a verb it recognises.

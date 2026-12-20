@@ -1,11 +1,11 @@
 id = "local.code2api"
 name = "code2api"
-version = "0.2.0"
+version = "0.2.2"
 description = "不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。常量路径、模块前缀、泛型与继承、@ignore 规则都按源码里的写法算。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "接口文档带上数据模型：请求体与响应类型展开成 components/schemas，泛型按实参解析、继承字段合并，Jackson、校验和 Swagger 注解生效。Kotlin 的类文档注释作为分组、构造参数注释作为字段说明，只写调用的处理函数也能推出返回类型。"
+change-notes = "上传不再用全局的 Apifox 项目 ID：项目列表直接读 Apifox，可搜索，选一次按打开的工程记住，切项目不会传错地方。「选择上传到哪个 Apifox 项目」「测试 Apifox 令牌」「清除记住的 Apifox 答案」放进工具菜单，也能用查找操作搜 code2api：独立设置窗口不渲染插件的提问和通知，设置页上的按钮点了没有任何反馈。「匹配到相同接口时」改成下拉。数据模型照旧：请求体与响应类型展开成 components/schemas，泛型按实参解析、继承字段合并。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -19,14 +19,14 @@ optional = ["secrets", "storage", "net:api.apifox.com", "net:setting:baseUrl"]
 
 [capabilities.reasons]
 secrets = "保存 Apifox 的访问令牌。插件读不到它：请求发出前由 IDE 填入。"
-storage = "记住 Apifox 项目 ID 和导入方式，免得每次上传都问。"
-"net:api.apifox.com" = "上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
+storage = "按打开的工程记住 Apifox 项目选择和导入方式，免得每次上传都问。"
+"net:api.apifox.com" = "列出可选的 Apifox 项目，以及上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
 "net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
 
 [[contributes.secrets]]
 name = "apifox_token"
 label = "Apifox 访问令牌"
-description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。"
+description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。选哪个 Apifox 项目、令牌是否可用：工具菜单里搜 code2api。"
 
 # The page the upload reads its answers from, and where the token field shows up.
 [contributes.settings]
@@ -36,14 +36,6 @@ title = "Code2Api"
 id = "upload"
 title = "上传到 Apifox"
 schema = "settings.upload.json"
-
-[[contributes.settings.pages.actions]]
-title = "测试令牌"
-command = "check"
-
-[[contributes.settings.pages.actions]]
-title = "清除记住的答案"
-command = "forget"
 
 [[contributes.commands]]
 id = "scan"
@@ -55,7 +47,16 @@ id = "upload"
 title = "code2api: 上传到 Apifox"
 category = "code2api"
 
-# Not in a menu: these two are the settings page's buttons, and change nothing about the selected file.
+# These three are not settings-page buttons on purpose: released IDE versions render a plugin's
+# prompts and notifications nowhere in the standalone Settings window, so a button that asks a
+# question silently does nothing there — and its unanswered question then blocks every later
+# command until the app restarts. A page action's returned message is thrown away as well.
+# Run them from the palette, or from the Tools menu; both work in every window.
+[[contributes.commands]]
+id = "project"
+title = "code2api: 选择上传到哪个 Apifox 项目"
+category = "code2api"
+
 [[contributes.commands]]
 id = "check"
 title = "code2api: 测试 Apifox 令牌"
@@ -88,6 +89,20 @@ menu = "projectView.context"
 command = "upload"
 submenu = "code2api"
 when = "resourceIsDir || resourceExtname == .java || resourceExtname == .kt"
+
+# The Apifox account and the remembered answers belong to the project, not to a file: Tools.
+# No `submenu` here — Tools entries are flat, and the command titles already say code2api.
+[[contributes.menus]]
+menu = "tools"
+command = "project"
+
+[[contributes.menus]]
+menu = "tools"
+command = "check"
+
+[[contributes.menus]]
+menu = "tools"
+command = "forget"
 
 # The files a rescan should notice: handlers, and the config and rules files their paths read from.
 [[contributes.endpoints]]

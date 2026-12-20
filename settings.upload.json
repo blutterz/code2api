@@ -20,32 +20,24 @@
       "description": "填 https 地址。应用后 IDE 会问你是否允许插件访问这台服务器。",
       "when": { "key": "server", "equals": "private" }
     },
-    "projectId": {
-      "type": "string",
-      "title": "Apifox 项目 ID",
-      "group": "导入",
-      "default": "",
-      "description": "在 Apifox 网页版的项目设置里可以看到。留空则上传时问你一次，之后记住。"
-    },
     "folder": {
       "type": "string",
       "title": "接口导入到",
       "group": "导入",
       "default": "",
-      "description": "接口在 Apifox 里的上级目录，例如 后端/demo；留空放在根目录。每个控制器仍是它下面的一个目录。"
+      "description": "接口在 Apifox 里的上级目录，例如 后端/demo；留空放在根目录。每个控制器仍是它下面的一个目录。对全部工程生效。"
     },
     "overwrite": {
       "type": "string",
       "title": "匹配到相同接口时",
       "group": "导入",
-      "presentation": "radio",
       "enum": ["ASK", "AUTO_MERGE", "OVERWRITE_EXISTING", "KEEP_EXISTING", "CREATE_NEW"],
       "default": "ASK",
       "enumOptions": [
         {
           "value": "ASK",
           "label": "每次问我",
-          "description": "第一次回答后记住；用「清除记住的答案」可以重新问"
+          "description": "第一次回答后记住；用工具菜单里的「code2api: 清除记住的 Apifox 答案」可以重新问"
         },
         {
           "value": "AUTO_MERGE",
