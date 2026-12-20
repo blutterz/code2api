@@ -79,12 +79,6 @@ id = "forget"
 title = "code2api: 清除记住的 Apifox 答案"
 category = "code2api"
 
-# Temporary, while the upload's directory pickers are being written against the real responses.
-[[contributes.commands]]
-id = "probe"
-title = "code2api: 探测 Apifox 目录列表（只读）"
-category = "code2api"
-
 [[contributes.menus]]
 menu = "editor.context"
 command = "scan"

@@ -70,7 +70,6 @@ impl Plugin for Code2Api {
             // dropping the answers this project remembered.
             "project" => apifox::choose_project(&state::scope(ctx)?)?,
             "forget" => apifox::forget_answers(&state::scope(ctx)?),
-            "probe" => apifox::probe(&state::scope(ctx)?)?,
             "check" => apifox::check(&state::scope(ctx)?)?,
             other => return Err(Error::Invalid(format!("code2api: unknown command {other}"))),
         }; // The host shows a command's message nowhere, so the answer goes out as a notification.

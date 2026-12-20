@@ -352,62 +352,7 @@ pub fn check(scope: &str) -> Result<String, Error> {
     Ok(line)
 }
 
-/// Temporary: does Apifox answer the lists an upload picks from, and does this plugin read the
-/// answer correctly? Read-only; the report goes to a notification on this machine.
-pub fn probe(scope: &str) -> Result<String, Error> {
-    ensure_token()?;
-    let settings = Settings::read();
-    settings.usable()?;
-    let Some(project) = remembered(&project_key(scope)).filter(|id| looks_like_id(id)) else {
-        return Err(Error::Invalid("本项目还没有选择 Apifox 项目".to_string()));
-    };
-    let folders = |list: Vec<Folder>| {
-        let shown = list.iter().take(4).map(|f| format!("{}#{}", f.path, f.id)).collect::<Vec<_>>().join(" ");
-        format!("{} 条：{shown}", list.len())
-    };
-    let names = |list: Vec<Named>| {
-        let shown = list.iter().take(4).map(|n| format!("{}#{}", n.name, n.id)).collect::<Vec<_>>().join(" ");
-        format!("{} 条：{shown}", list.len())
-    };
-    // Where the interfaces of the last import actually sit: the tree of folders and endpoints.
-    let tree = settings.get(&format!("/api/v1/projects/{project}/api-tree-list"), Some(&project))?;
-    let rows = tree.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-    Ok(format!(
-        "项目 {project}\n接口目录 {}\n数据模型目录 {}\n模块 {}\n分支 {}\n树 {}",
-        folders(settings.endpoint_folders(&project)?),
-        folders(settings.schema_folders(&project)?),
-        names(settings.apifox_modules(&project)?),
-        names(settings.branches(&project)?),
-        counted(&rows, 0),
-    ))
-}
-
-/// The tree, said as `目录(接口数)`, so a folder the import never made is visible at a glance.
-fn counted(rows: &[Value], depth: u8) -> String {
-    let mut out = Vec::new();
-    for row in rows {
-        let kind = row.get("type").and_then(Value::as_str).unwrap_or("?");
-        let name = row.get("name").and_then(Value::as_str).unwrap_or("?");
-        let kids = row.get("children").and_then(Value::as_array).cloned().unwrap_or_default();
-        if kind == "apiDetail" || kind == "endpoint" {
-            continue;
-        }
-        let apis = kids
-            .iter()
-            .filter(|k| matches!(k.get("type").and_then(Value::as_str), Some("apiDetail") | Some("endpoint")))
-            .count();
-        out.push(format!(
-            "{name}({apis}接口/{}子){}",
-            kids.len(),
-            if depth < 2 && !kids.is_empty() { format!(" {}", counted(&kids, depth + 1)) } else { String::new() }
-        ));
-        if out.len() >= 6 {
-            break;
-        }
-    }
-    if out.is_empty() { "（没有目录）".to_string() } else { out.join(" ") }
-}
-/// command again offers what was chosen before, so it is also how you see the answer.
+/// Which Apifox project this workspace uploads to.
 pub fn choose_project(scope: &str) -> Result<String, Error> {
     ensure_token()?;
     let settings = Settings::read();
@@ -533,12 +478,7 @@ impl Settings {
     /// target, so a project with three mapped modules files three documents rather than one mixed.
     /// The second half of the answer says whether a target list could not be read. `Ok(None)` is a
     /// question the user dismissed, which stops the upload.
-    fn groups(
-        &self,
-        scope: &str,
-        routes: &[Route],
-        answers: &Answers,
-    ) -> Result<Option<(Vec<Group>, bool)>, Error> {
+    fn groups(&self, scope: &str, routes: &[Route], answers: &Answers) -> Result<Option<(Vec<Group>, bool)>, Error> {
         let mut lists = Lists::new(self, &answers.project);
         let mut saved = placements(scope);
         let mut groups: Vec<Group> = Vec::new();
