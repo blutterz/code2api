@@ -316,10 +316,20 @@ impl<'a, 'b> Registry<'a, 'b> {
         }
     }
 
+    /// Whether an interface describes a shape after all: something on it, or on what it extends, that a
+    /// serializer writes out. A marker interface and a service interface have nothing to file, and an
+    /// empty object would say more than the source does.
+    fn declares(&self, decl: Decl<'b>) -> bool {
+        decl.class.kind == ClassKind::Interface
+            && self.classes.supers(&decl).iter().any(|here| !visible(here.class).is_empty())
+    }
+
     /// The model for a project class, filed under a name, and the caller's reference to it. The name
     /// is claimed before the fields are read, so a type that holds itself ends here.
     fn model(&mut self, decl: Decl<'b>, goal: &Goal, depth: usize) -> Option<String> {
-        if !matches!(decl.class.kind, ClassKind::Class | ClassKind::Record | ClassKind::Enum | ClassKind::Object) {
+        if !matches!(decl.class.kind, ClassKind::Class | ClassKind::Record | ClassKind::Enum | ClassKind::Object)
+            && !self.declares(decl)
+        {
             self.note(&format!("{}：{}，不是数据", goal.fqn, kind_word(decl.class.kind)));
             return None;
         }

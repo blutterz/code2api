@@ -810,3 +810,39 @@ fn a_class_that_is_hidden_never_reaches_the_document() {
     assert!(one.get("type").is_none(), "nothing is known about its shape, so none is claimed");
     assert!(parts.get("Hidden").is_none(), "a type the source hides is not filed as a model");
 }
+
+/// A page type the project writes as an interface: the fields it names are what the JSON carries. A
+/// marker interface and a service hold nothing, and filing them would claim an empty object.
+#[test]
+fn an_interface_with_something_to_read_becomes_a_model() {
+    let files = vec![(
+        "m/src/main/kotlin/com/x/Shapes.kt",
+        "package com.x\n\
+             interface Held {\n\
+                 val records: List<Item>\n\
+                 val total: Long\n\
+             }\n\
+             interface Marker\n\
+             interface Uses : Held\n\
+             class Item { var name: String? = null }\n",
+    )];
+    let (one, parts) = read_in(&files, "Held", "com.x.Item");
+    assert_eq!(one, json!({ "$ref": "#/components/schemas/Held" }));
+    assert_eq!(
+        parts["Held"],
+        json!({
+            "type": "object",
+            "properties": {
+                "records": { "type": "array", "items": { "$ref": "#/components/schemas/Item" }, "readOnly": true },
+                "total": { "type": "integer", "format": "int64", "readOnly": true },
+            },
+            "required": ["records", "total"],
+        }),
+        "a `val` is written by the serializer and never read back"
+    );
+    let (inherited, _) = read_in(&files, "Uses", "com.x.Item");
+    assert_eq!(inherited, json!({ "$ref": "#/components/schemas/Uses" }), "what it extends counts too");
+    let (bare, notes) = (read_in(&files, "Marker", "com.x.Item").0, read_in(&files, "Marker", "com.x.Item").1);
+    assert_eq!(bare, json!({ "description": "com.x.Marker：接口，没有字段可读" }), "nothing to read says nothing");
+    assert!(notes.as_object().is_some_and(|held| !held.contains_key("Marker")));
+}

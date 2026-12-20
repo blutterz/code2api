@@ -139,6 +139,11 @@ impl<'a> Classes<'a> {
         if let Some(fqn) = builtin(name) {
             return Resolution { fqn: fqn.to_string(), via: Via::Builtin };
         }
+        // A class the project only depends on, written out in full: nothing maps it and no source is
+        // on disk, but its name is already the answer — a page type from a jar keeps its shape.
+        if name.contains('.') {
+            return Resolution { fqn: name.to_string(), via: Via::Written };
+        }
         unresolved
     }
 
@@ -523,7 +528,8 @@ mod tests {
         assert_eq!(cls.resolve(file, "com.acme.Order", "int").fqn, "int");
         assert!(cls.decl(&list).is_none(), "a built-in has no project file");
         let third = cls.resolve(file, "com.acme.Order", "com.thirdparty.Api");
-        assert_eq!((third.via, third.fqn.as_str()), (Via::Unresolved, "com.thirdparty.Api"));
+        assert_eq!((third.via, third.fqn.as_str()), (Via::Written, "com.thirdparty.Api"));
+        assert!(cls.decl(&third).is_none(), "a name written in full is its own answer, source or not");
     }
 
     #[test]
