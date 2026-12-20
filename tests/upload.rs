@@ -282,6 +282,15 @@ fn an_import_mode_in_the_settings_is_the_one_sent() {
 
 /// The default the page starts on is the question, not an answer: a mode nobody chose must not
 /// quietly rewrite what someone added in Apifox by hand.
+/// Apifox counts only what it changed, so re-uploading a document that already matches the project
+/// answers every counter 0. Nothing failed and nothing moved: say that instead of a list of zeroes.
+#[test]
+fn an_import_that_changed_nothing_says_so() {
+    let mock = configured(&[Some(PROJECT), Some(GO)], &[("overwrite", "\"AUTO_MERGE\"")]);
+    replies_with(&mock, counters(0, 0, 0, 0, json!([])));
+    assert_eq!(send(&routes(), "shop").unwrap(), "Apifox 里的接口没有变化：已与本次上传一致");
+}
+
 #[test]
 fn being_asked_every_time_leaves_the_question_in_place() {
     let mock = configured(&THREE, &[("overwrite", "\"ASK\"")]);

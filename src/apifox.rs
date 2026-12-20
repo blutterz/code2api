@@ -36,6 +36,9 @@ impl Outcome {
     /// One line, honest about partial failure: a run where anything failed never reads as a success.
     /// Every count is named, so a run that changed nothing says so instead of reading as one.
     pub fn line(&self) -> String {
+        if self.changed() == 0 && self.errors.is_empty() {
+            return "Apifox 里的接口没有变化：已与本次上传一致".to_string();
+        }
         let mut out = format!("新增 {} 个、更新 {} 个、跳过 {} 个接口", self.created, self.updated, self.ignored);
         if self.failed > 0 {
             out.push_str(&format!("，{} 个失败", self.failed));
@@ -47,6 +50,11 @@ impl Outcome {
             }
         }
         out
+    }
+
+    /// Whether the import touched anything at all.
+    fn changed(&self) -> u32 {
+        self.created + self.updated + self.ignored + self.failed
     }
 
     /// Whether the line may be read as a success.
