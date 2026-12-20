@@ -84,9 +84,10 @@ fn write(
     notes.sort();
     notes.dedup();
     if !filed.as_object().is_some_and(Map::is_empty) {
-        // Left alone, the import files a model beside the endpoint that names it, so a batch that
-        // picked a folder of its own has to say so on every model it files. An empty `models_under`
-        // leaves them where the interfaces are.
+        // Left alone, the import files a model beside the endpoint that names it. The folder is read
+        // from the document even though Apifox only documents `x-apifox-folder` for interfaces: an
+        // upload naming a model directory here has that directory built and filled. An empty
+        // `models_under` leaves the models beside their interfaces, which is what the root means.
         if !models_under.is_empty()
             && let Some(rows) = filed.as_object_mut()
         {
