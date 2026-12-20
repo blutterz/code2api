@@ -67,7 +67,7 @@ impl Outcome {
             }
             // A project this token cannot write to is not worth keeping: remembered, it would make
             // every later upload fail the same way.
-            if refused_project(response.status, &said) && (forget(&project_key(scope)) || forget(LEGACY_PROJECT_KEY)) {
+            if refused_project(response.status, &said) && forget_project(scope) {
                 hint.push_str("（本项目记住的项目 ID 已清除，下次上传会重新选）");
             }
             return Err(Error::Failed(format!("Apifox 返回 {}：{said}{hint}", response.status)));
@@ -180,7 +180,7 @@ fn ensure_token() -> Result<(), Error> {
     )))
 }
 
-/// Checks the token the way the panel's button means: is it accepted, and can this project's
+/// Checks the token the way the command means: is it accepted, and can this project's
 /// Apifox project be reached with it? Two small reads, and nothing is written either way.
 pub fn check(scope: &str) -> Result<String, Error> {
     ensure_token()?;
@@ -196,7 +196,7 @@ pub fn check(scope: &str) -> Result<String, Error> {
         None => "令牌有效：Apifox 认这个令牌。".to_string(),
     };
     // The chosen project lives in the plugin's own store, which the settings page cannot show, so
-    // this button is also where the answer for this project is visible.
+    // this command is also where the answer for this project is visible.
     match remembered(&project_key(scope)) {
         Some(id) if looks_like_id(&id) => {
             settings.get(&format!("/api/v1/projects/{id}/settings"), Some(&id))?;
@@ -206,16 +206,16 @@ pub fn check(scope: &str) -> Result<String, Error> {
                 .and_then(|rows| rows.into_iter().find(|row| row.id == id).and_then(|row| row.name));
             line.push_str(&match name {
                 Some(name) => format!("本项目上传到「{name}」({id})，可以访问。"),
-                None => format!("项目 {id} 也可以访问。"),
+                None => format!("项目 {} 也可以访问。", project_label(scope, &id)),
             });
         }
-        _ => line.push_str("本项目还没有选择 Apifox 项目：点「选择 Apifox 项目」，或上传时选。"),
+        _ => line.push_str("本项目还没有选择 Apifox 项目：用「code2api: 选择上传到哪个 Apifox 项目」，或上传时选。"),
     }
     Ok(line)
 }
 
-/// Lists this token's Apifox projects and lets the user pick one for the opened project. The panel's
-/// button: what was chosen before is offered again, so pressing it is also how you see the answer.
+/// Lists this token's Apifox projects and lets the user pick one for the opened project. Running the
+/// command again offers what was chosen before, so it is also how you see the answer.
 pub fn choose_project(scope: &str) -> Result<String, Error> {
     ensure_token()?;
     let settings = Settings::read();
@@ -223,9 +223,9 @@ pub fn choose_project(scope: &str) -> Result<String, Error> {
     let before = remembered(&project_key(scope));
     let chosen = settings.pick_project(scope, before.as_deref())?;
     Ok(match chosen {
-        Some(id) => format!("本项目的接口上传到 Apifox 项目 {id}。"),
+        Some(id) => format!("本项目的接口上传到 Apifox 项目 {}。", project_label(scope, &id)),
         None => match before {
-            Some(id) => format!("未更改，本项目仍上传到 Apifox 项目 {id}。"),
+            Some(id) => format!("未更改，本项目仍上传到 Apifox 项目 {}。", project_label(scope, &id)),
             None => "没有选择项目：上传时会再问。".to_string(),
         },
     })
@@ -290,9 +290,10 @@ impl Settings {
             return Ok(None);
         };
         let mut asked = format!(
-            "把 {title} 的 {count} 个接口上传到 Apifox 项目 {project}，已存在的接口{}？",
+            "把 {title} 的 {count} 个接口上传到 Apifox 项目 {}？已存在的接口{}。",
+            project_label(scope, &project),
             match decision {
-                Decision::Overwrite => "将被覆盖",
+                Decision::Overwrite => "会被覆盖",
                 Decision::Merge => "将自动合并",
                 Decision::Keep => "保持不变",
                 Decision::Duplicate => "将另建新的",
@@ -340,6 +341,14 @@ impl Settings {
             return Ok(None);
         };
         remember(&project_key(scope), &chosen);
+        // The list is the only place the name is read from; keeping it says which project an
+        // upload is about, where a bare id would not.
+        match listed.iter().find(|row| row.id == chosen).and_then(|row| row.name.as_deref()) {
+            Some(name) if !name.trim().is_empty() => remember(&name_key(scope), name.trim()),
+            _ => {
+                forget(&name_key(scope));
+            }
+        }
         Ok(Some(chosen))
     }
 
@@ -357,7 +366,12 @@ impl Settings {
         if !looks_like_id(&answer) {
             return Err(Error::Invalid(format!("{answer:?} 不是项目 ID：项目 ID 只有数字")));
         }
+        let changed = remembered(&project_key(scope)).as_deref() != Some(answer.as_str());
         remember(&project_key(scope), &answer);
+        if changed {
+            // A typed id says nothing about its name; an old one would name the wrong project.
+            forget(&name_key(scope));
+        }
         Ok(Some(answer))
     }
 
@@ -513,6 +527,20 @@ fn decision_key(scope: &str) -> String {
     namespaced("overwrite", scope)
 }
 
+/// The name of the project remembered under `project_key`, from the list it was picked out of.
+fn name_key(scope: &str) -> String {
+    namespaced("project-name", scope)
+}
+
+/// A project id as it should be said to a person: with its name when this project picked one
+/// from Apifox's list, alone when the id was typed or remembered before names were kept.
+fn project_label(scope: &str, id: &str) -> String {
+    match remembered(&name_key(scope)) {
+        Some(name) => format!("「{name}」({id})"),
+        None => id.to_string(),
+    }
+}
+
 /// Keys are capped at 256 bytes, so a deep path gives up its front — which says least about which
 /// project a root is.
 fn namespaced(name: &str, scope: &str) -> String {
@@ -569,6 +597,16 @@ fn complained(value: &Value) -> Option<String> {
     (!named.is_empty()).then(|| named.join("；"))
 }
 
+/// Drops what this project remembers about which Apifox to import into, answering whether there was
+/// anything to drop. Its name goes with its id: kept alone, it would name another project.
+fn forget_project(scope: &str) -> bool {
+    let mut dropped = false;
+    for key in [project_key(scope), name_key(scope), LEGACY_PROJECT_KEY.to_string()] {
+        dropped |= forget(&key);
+    }
+    dropped
+}
+
 /// A remembered answer. `storage` is an optional capability, and a store that cannot be read is
 /// worth exactly what an empty one is: the question gets asked again.
 fn remembered(key: &str) -> Option<String> {
@@ -596,7 +634,7 @@ fn forget(key: &str) -> bool {
 /// exists, so the next upload asks again.
 pub fn forget_answers(scope: &str) -> String {
     let mut cleared = Vec::new();
-    if forget(&project_key(scope)) || forget(LEGACY_PROJECT_KEY) {
+    if forget_project(scope) {
         cleared.push("项目 ID");
     }
     if forget(&decision_key(scope)) || forget(LEGACY_DECISION_KEY) {

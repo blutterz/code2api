@@ -144,6 +144,11 @@ fn mode(scope: &str) -> String {
     format!("overwrite@{}", scope.trim_start_matches('/'))
 }
 
+/// The name that goes with a remembered project id, so a question can say which project it means.
+fn remembered_name(scope: &str) -> String {
+    format!("project-name@{}", scope.trim_start_matches('/'))
+}
+
 #[test]
 fn the_first_upload_asks_three_questions_and_sends_one_document() {
     let mock = answered(&THREE);
@@ -222,27 +227,29 @@ fn the_apifox_project_is_chosen_from_the_list_apifox_returns() {
     assert_eq!(mock.storage()[&chosen(SCOPE)], "2048");
 }
 
-/// The button on the settings page: it lists again even when an answer is remembered, and dismissing
-/// it leaves the remembered one in place.
+/// The project command: it lists again even when an answer is remembered, and dismissing the
+/// pick leaves the remembered one in place. Each workspace keeps its own answer.
 #[test]
-fn the_panel_button_re_lists_and_a_dismissed_pick_changes_nothing() {
+fn choosing_the_project_again_relists_and_a_dismissed_pick_changes_nothing() {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_secret("apifox_token", TOKEN);
     host::storage::set(&chosen(SCOPE), "2048").unwrap();
     mock.on_fetch(|_| Ok(projects_response()));
     mock.answer_next_prompt(Some(&["1024"]));
-    assert_eq!(choose_project(SCOPE).unwrap(), "本项目的接口上传到 Apifox 项目 1024。");
+    assert_eq!(choose_project(SCOPE).unwrap(), "本项目的接口上传到 Apifox 项目 「双本ERP」(1024)。");
     // The answer had to be one of the rows Apifox listed, so getting here is the proof they were
     // offered; the title names what was chosen before.
     assert_eq!(mock.storage()[&chosen(SCOPE)], "1024");
+    assert_eq!(mock.storage()[&remembered_name(SCOPE)], "双本ERP", "the list is where the name comes from");
 
     mock.answer_next_prompt(None);
-    assert_eq!(choose_project(SCOPE).unwrap(), "未更改，本项目仍上传到 Apifox 项目 1024。");
+    assert_eq!(choose_project(SCOPE).unwrap(), "未更改，本项目仍上传到 Apifox 项目 「双本ERP」(1024)。");
     assert_eq!(mock.storage()[&chosen(SCOPE)], "1024");
 
     mock.answer_next_prompt(Some(&["1024"]));
-    assert_eq!(choose_project("/home/dev/other").unwrap(), "本项目的接口上传到 Apifox 项目 1024。");
+    assert_eq!(choose_project("/home/dev/other").unwrap(), "本项目的接口上传到 Apifox 项目 「双本ERP」(1024)。");
     assert_eq!(mock.storage()[&chosen("/home/dev/other")], "1024", "each workspace keeps its own");
+    assert_eq!(mock.storage()[&remembered_name("/home/dev/other")], "双本ERP");
 }
 
 #[test]
@@ -578,7 +585,7 @@ fn the_token_check_reads_the_account_and_leaves_the_token_where_it_belongs() {
     mock.on_fetch(move |_| Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() }));
     assert_eq!(
         check(SCOPE).unwrap(),
-        "令牌有效：狐哥。本项目还没有选择 Apifox 项目：点「选择 Apifox 项目」，或上传时选。"
+        "令牌有效：狐哥。本项目还没有选择 Apifox 项目：用「code2api: 选择上传到哪个 Apifox 项目」，或上传时选。"
     );
     let sent = mock.requests().remove(0);
     assert_eq!(sent.method, "GET");

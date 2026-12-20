@@ -52,7 +52,14 @@ impl Plugin for Code2Api {
             "scan" => Self::report(ctx)?.1.summary(),
             "upload" => {
                 let (host, mut report) = Self::report(ctx)?;
-                let routes = host.scoped(&report.routes, &ctx.selected_paths());
+                let mut selected = ctx.selected_paths();
+                if selected.is_empty() {
+                    // The editor's right-click menu runs on the focused file and carries no selection.
+                    if let Some(editor) = ctx.editor() {
+                        selected.push(editor.path());
+                    }
+                }
+                let routes = host.scoped(&report.routes, &selected);
                 let name = host.name().to_string();
                 let scope = host.scope().to_string();
                 // The document is built inside the upload, after the settings' folder is known, from
