@@ -216,9 +216,11 @@ impl<'a> Classes<'a> {
         false
     }
 
-    /// The one project type with this simple name, when there is exactly one.
+    /// The one project type with this simple name, when there is exactly one. A nested type
+    /// (`EnumPattern.List`, the container of a `@Repeatable` annotation) does not qualify: source
+    /// writing the bare name means the platform type, not one reached through an outer class.
     fn unique(&self, simple: &str) -> Option<String> {
-        let mut found = self.index.by_name(simple);
+        let mut found = self.index.by_name(simple).filter(|t| t.chain.len() == 1);
         let first = found.next()?;
         if found.next().is_some() {
             return None;
@@ -472,6 +474,37 @@ mod tests {
         assert_eq!(cls.resolve(file, "com.acme.Order", "T").via, Via::TypeParam);
         let nope = cls.resolve(file, "com.acme.Order", "Nope");
         assert_eq!((nope.via, nope.display("Nope")), (Via::Unresolved, "Nope".to_string()));
+    }
+
+    #[test]
+    fn a_nested_container_does_not_steal_a_builtin_name() {
+        let index = build(&[
+            (
+                "a/src/main/java/org/v/EnumPattern.java",
+                "package org.v;\n\
+                 public @interface EnumPattern {\n\
+                 \x20   @interface List { EnumPattern[] value(); }\n\
+                 }\n",
+            ),
+            ("a/src/main/java/org/v/Report.java", "package org.v;\npublic class Report { private List<Long> ids; }\n"),
+            ("a/src/main/kotlin/org/v/Bo.kt", "package org.v\n\nvar names: List<String> = emptyList()\n"),
+        ]);
+        let cls = Classes::new(&index);
+        let report = index.model("a/src/main/java/org/v/Report.java").unwrap();
+        let r = cls.resolve(report, "org.v.Report", "List<Long>");
+        assert_eq!(
+            (r.fqn.as_str(), r.via),
+            ("java.util.List", Via::Builtin),
+            "the one project type named List is nested in an annotation: the bare name still means the platform list"
+        );
+        let bo = index.model("a/src/main/kotlin/org/v/Bo.kt").unwrap();
+        assert_eq!(cls.resolve(bo, "org.v.Bo", "List<String>").fqn, "java.util.List");
+        let outer = index.model("a/src/main/java/org/v/EnumPattern.java").unwrap();
+        assert_eq!(
+            cls.resolve(outer, "org.v.EnumPattern", "List").fqn,
+            "org.v.EnumPattern.List",
+            "inside its outer, the container is still the one in scope"
+        );
     }
 
     #[test]
