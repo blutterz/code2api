@@ -923,7 +923,7 @@ impl Settings {
             PickItem::new("rows", &format!("在 {} 里各加一行", mapping::PATH))
                 .description("插件补上空的对应关系行并打开这个文件，本次上传停下"),
         ];
-        Ok(match host::pick(&format!("{named}还没有对应的 Apifox 模块"), &items)?.as_deref() {
+        Ok(match ask_pick(&format!("{named}还没有对应的 Apifox 模块"), &items)?.as_deref() {
             Some("rows") => {
                 self.record(|map| {
                     for module in &loose {
@@ -1018,7 +1018,7 @@ impl Settings {
         if skipped > 0 {
             asked.push_str(&format!("\n{skipped} 个路径含未解析的占位符，这次不会上传。"));
         }
-        host::confirm("上传到 Apifox", &asked)
+        ask_confirm("上传到 Apifox", &asked)
     }
 
     /// Which project to import into: the one this project's file names, else picked from Apifox's list
@@ -1108,7 +1108,7 @@ impl Settings {
             None => "上传到哪个 Apifox 项目".to_string(),
         };
         let items: Vec<PickItem> = listed.iter().map(Project::item).collect();
-        let Some(chosen) = host::pick(&title, &items)? else {
+        let Some(chosen) = ask_pick(&title, &items)? else {
             return Ok(None);
         };
         // The list is the only place the name is read from; writing it beside the id says which
@@ -1127,7 +1127,7 @@ impl Settings {
             Some(id) => format!("，当前是 {id}，回车沿用"),
             None => "，写进对应关系文件，下次不再问".to_string(),
         });
-        let Some(answer) = host::input(&title, current)? else {
+        let Some(answer) = ask_input(&title, current)? else {
             return Ok(None);
         };
         let answer = answer.trim().to_string();
@@ -1186,7 +1186,7 @@ impl Settings {
             .iter()
             .map(|kind| PickItem::new(kind.id(), kind.label()).description(detail(*kind)))
             .collect();
-        let Some(chosen) = host::pick(title, &items)? else {
+        let Some(chosen) = ask_pick(title, &items)? else {
             return Ok(None);
         };
         let Some(chosen) = Decision::from_id(&chosen) else {
@@ -1211,7 +1211,7 @@ impl Settings {
             PickItem::new("KEEP", "不移动").description("接口换了路径也不动它在 Apifox 里的位置"),
             PickItem::new("MOVE", "移动到对应目录").description("随本次导入把它挪到源码里写的那个目录"),
         ];
-        let Some(chosen) = host::pick("接口位置改变时", &items)? else {
+        let Some(chosen) = ask_pick("接口位置改变时", &items)? else {
             return Ok(None);
         };
         self.record(|map| map.moved = chosen.clone());
@@ -1657,6 +1657,11 @@ impl<'a> Lists<'a> {
     /// project's root, which the go-ahead says out loud; one with a folder to choose is asked, so a
     /// batch never lands in a directory nobody agreed to. A folder the row already pins is not asked
     /// again unless `again` says the point of the questions is to move it. `Ok(None)` is dismissed.
+    /// Where a module goes, asked one row at a time: its 模块, its 接口目录, its 数据模型目录 and its
+    /// 分支, each out of Apifox's own lists. A directory with nothing in it answers itself with the
+    /// project's root, which the go-ahead says out loud; one with a folder to choose is asked, so a
+    /// batch never lands in a directory nobody agreed to. A folder the row already pins is not asked
+    /// again unless `again` says the point of the questions is to move it. `Ok(None)` is dismissed.
     fn pick(&mut self, module: &str, from: &Placement, again: bool) -> Result<Option<Placement>, Error> {
         let mut place = from.clone();
         place.project = self.project.clone();
@@ -1669,7 +1674,7 @@ impl<'a> Lists<'a> {
         };
         if modules.len() > 1 {
             let items = modules.iter().map(Named::item).collect::<Vec<_>>();
-            let Some(chosen) = host::pick(&format!("{asked}哪个 Apifox 模块"), &items)? else { return Ok(None) };
+            let Some(chosen) = ask_pick(&format!("{asked}哪个 Apifox 模块"), &items)? else { return Ok(None) };
             let (id, name) = chosen.parse::<u64>().ok().map(|id| (id, name_of(&modules, id))).unwrap_or_default();
             place.module = Some(id);
             place.named.module = name;
@@ -1703,7 +1708,7 @@ impl<'a> Lists<'a> {
         if branches.len() > 1 {
             let mut items = vec![PickItem::new(ROOT, "主分支").description("接口进项目的正式分支")];
             items.extend(branches.iter().map(Named::item));
-            let Some(chosen) = host::pick(&format!("{asked}哪个分支"), &items)? else { return Ok(None) };
+            let Some(chosen) = ask_pick(&format!("{asked}哪个分支"), &items)? else { return Ok(None) };
             if chosen != ROOT {
                 let (id, name) = chosen.parse::<u64>().ok().map(|id| (id, name_of(&branches, id))).unwrap_or_default();
                 place.branch = Some(id);
@@ -1744,12 +1749,12 @@ impl<'a> Lists<'a> {
             });
         let mut items: Vec<PickItem> = if models { vec![root, fresh] } else { vec![fresh, root] };
         items.extend(rows.iter().map(Folder::item));
-        let Some(chosen) = host::pick(title, &items)? else { return Ok(None) };
+        let Some(chosen) = ask_pick(title, &items)? else { return Ok(None) };
         if chosen == ROOT {
             return Ok(Some((None, String::new(), String::new())));
         }
         if chosen == FRESH {
-            let Some(name) = host::input(
+            let Some(name) = ask_input(
                 if models {
                     "新目录叫什么（这批数据模型都放进去）"
                 } else {
@@ -1766,7 +1771,7 @@ impl<'a> Lists<'a> {
             }
             let mut parents = vec![PickItem::new(ROOT, "建在项目根下")];
             parents.extend(rows.iter().map(Folder::item));
-            let Some(parent) = host::pick(&format!("「{name}」建在哪个目录下"), &parents)? else {
+            let Some(parent) = ask_pick(&format!("「{name}」建在哪个目录下"), &parents)? else {
                 return Ok(None);
             };
             let found = (parent != ROOT).then(|| rows.iter().find(|folder| folder.id.to_string() == parent)).flatten();
@@ -1780,6 +1785,33 @@ impl<'a> Lists<'a> {
             .iter()
             .find(|folder| folder.id.to_string() == chosen)
             .map(|folder| (Some(folder.id), folder.path.clone(), String::new())))
+    }
+}
+
+/// A question the host closed under the plugin — the task's cancel button pressed, the window gone,
+/// the call's budget spent — is the same stop as the person pressing 取消: nobody was refused and
+/// nothing reached Apifox, so the upload ends with the line that says it stopped rather than a
+/// failure reading `cancelled`, which sounds like the server turned it down.
+fn ask_pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
+    match host::pick(title, items) {
+        Err(Error::Cancelled) => Ok(None),
+        answer => answer,
+    }
+}
+
+/// [`ask_pick`] for the questions answered by typing.
+fn ask_input(title: &str, current: Option<&str>) -> Result<Option<String>, Error> {
+    match host::input(title, current) {
+        Err(Error::Cancelled) => Ok(None),
+        answer => answer,
+    }
+}
+
+/// [`ask_pick`] for the go-ahead, where the answer is a yes or a no.
+fn ask_confirm(title: &str, body: &str) -> Result<bool, Error> {
+    match host::confirm(title, body) {
+        Err(Error::Cancelled) => Ok(false),
+        answer => answer,
     }
 }
 
