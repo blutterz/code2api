@@ -141,9 +141,10 @@ impl<'a, 'b> Registry<'a, 'b> {
         let mut holds = Checked::default();
         let mut said = None;
         for a in &arg.anns {
-            told.read(a);
-            holds.read(a);
-            if matches!(a.simple(), "JsonFormat" | "DateTimeFormat") {
+            told.read(a, &self.features);
+            holds.read(a, &self.features);
+            // Only Jackson speaks of a format among the serializers; Spring's own says the same shape.
+            if a.is("JsonFormat") && self.features.jackson || a.is("DateTimeFormat") {
                 said = date_format(a).or(said);
             }
         }
@@ -273,7 +274,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             }
         }
         if let Some(decl) = self.classes.at(&fqn) {
-            let told = Declared::on(decl.class);
+            let told = Declared::on(decl.class, &self.features);
             if told.drop {
                 return Err(format!("{fqn}：源码把它标为隐藏，不展开"));
             }
@@ -351,7 +352,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             self.note(&format!("{}：{}，不是数据", goal.fqn, kind_word(decl.class.kind)));
             return None;
         }
-        let told = Declared::on(decl.class);
+        let told = Declared::on(decl.class, &self.features);
         let alias = self
             .cfg
             .book
@@ -487,8 +488,8 @@ impl<'a, 'b> Registry<'a, 'b> {
         depth: usize,
     ) -> Option<(String, Value, bool)> {
         let said = Serialization::of(p, &self.features);
-        let holds = Checked::of(p);
-        let told = Declared::of(p);
+        let holds = Checked::of(p, &self.features);
+        let told = Declared::of(p, &self.features);
         let site = Site::new(&decl.file.path, decl.fqn, &p.name, &p.anns);
         let name = self
             .cfg
@@ -592,8 +593,12 @@ impl<'a, 'b> Registry<'a, 'b> {
         Some((name, around(schema, extra), must))
     }
 
-    /// Library types whose JSON the library fixes and no project file declares.
+    /// Library types whose JSON the library fixes and no project file declares. Spring Data's pages go
+    /// with Spring, which is always read; the two paging plugins answer to the paging switch.
     fn paged(&mut self, goal: &Goal, depth: usize) -> Option<Value> {
+        if PAGED.contains(&goal.fqn.as_str()) && !self.features.paging {
+            return None;
+        }
         let mut holds = |at: usize| self.arg(goal, at, depth);
         Some(match goal.fqn.as_str() {
             "org.springframework.data.domain.Page" | "org.springframework.data.domain.PageImpl" => json!({
@@ -858,9 +863,10 @@ impl Serialization {
     }
 }
 
-/// What the API annotations say a member is: `@Schema` and `@ApiModel*` in the 2.x spelling. These are
-/// the author's words about the wire format, so they outrank what a serializer's inference suggests;
-/// the project's rules files still outrank them, and the schema keys they name are written as given.
+/// What the API annotations say a member is: `@Schema`, and `@ApiModel*` in the 2.x spelling, each
+/// family read only while its own switch is on. These are the author's words about the wire format, so
+/// they outrank what a serializer's inference suggests; the project's rules files still outrank them,
+/// and the schema keys they name are written as given.
 #[derive(Default)]
 struct Declared {
     name: Option<String>,
@@ -884,32 +890,32 @@ struct Declared {
 }
 
 impl Declared {
-    fn of(p: &PropDecl) -> Self {
+    fn of(p: &PropDecl, f: &Features) -> Self {
         let mut out = Self::default();
         for a in p.anns.iter().chain(&p.getter_anns).chain(&p.setter_anns) {
-            out.read(a);
+            out.read(a, f);
         }
         out
     }
 
-    fn on(class: &ClassDecl) -> Self {
+    fn on(class: &ClassDecl, f: &Features) -> Self {
         let mut out = Self::default();
         for a in &class.anns {
-            out.read(a);
+            out.read(a, f);
         }
         out
     }
 
-    fn read(&mut self, a: &Annotation) {
+    fn read(&mut self, a: &Annotation, f: &Features) {
         match a.simple() {
-            "Schema" => self.openapi(a),
-            "ApiModelProperty" => self.legacy(a),
-            "ApiModel" => {
+            "Schema" if f.swagger3 => self.openapi(a),
+            "ApiModelProperty" if f.swagger2 => self.legacy(a),
+            "ApiModel" if f.swagger2 => {
                 self.description = a.str_arg("description").or_else(|| a.str_arg("value")).or(self.description.take());
                 self.name = a.str_arg("value").or_else(|| self.name.take());
                 self.drop |= a.bool_arg("hidden") == Some(true);
             }
-            "ApiIgnore" => self.drop = true,
+            "ApiIgnore" if f.swagger2 => self.drop = true,
             _ => {}
         }
     }
@@ -1063,8 +1069,9 @@ fn constant(a: &Annotation, name: &str) -> Option<String> {
     }
 }
 
-/// What Bean Validation says about a value. Which keys that becomes depends on the shape it arrives
-/// as: a length is a string's, a count a collection's, a range a number's.
+/// What Bean Validation says about a value, read only while the switch is on. Which keys that becomes
+/// depends on the shape it arrives as: a length is a string's, a count a collection's, a range a
+/// number's.
 #[derive(Default)]
 struct Checked {
     required: bool,
@@ -1078,15 +1085,18 @@ struct Checked {
 }
 
 impl Checked {
-    fn of(p: &PropDecl) -> Self {
+    fn of(p: &PropDecl, f: &Features) -> Self {
         let mut out = Self::default();
         for a in p.anns.iter().chain(&p.getter_anns).chain(&p.setter_anns) {
-            out.read(a);
+            out.read(a, f);
         }
         out
     }
 
-    fn read(&mut self, a: &Annotation) {
+    fn read(&mut self, a: &Annotation, f: &Features) {
+        if !f.validation {
+            return;
+        }
         // `javax.validation` and `jakarta.validation` spell the same constraints.
         match a.simple() {
             "NotNull" | "NotBlank" | "NotEmpty" => self.required = true,
@@ -1312,4 +1322,12 @@ const CARRIED: &[(&str, &str)] = &[
     ("java.util.concurrent.Future", "java.lang.Object"),
     ("java.util.concurrent.CompletableFuture", "java.lang.Object"),
     ("kotlin.Result", "java.lang.Object"),
+];
+
+/// The paging plugins' own shapes: a page the library writes and no project file declares. Spring
+/// Data's `Page` is not here — it is Spring, which the scanner always reads.
+const PAGED: &[&str] = &[
+    "com.baomidou.mybatisplus.core.metadata.IPage",
+    "com.baomidou.mybatisplus.extension.plugins.pagination.Page",
+    "com.github.pagehelper.PageInfo",
 ];

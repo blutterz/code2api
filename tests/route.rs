@@ -2,6 +2,7 @@
 //! interface constant, a custom mapping annotation, the ignore rules in both spellings, and the
 //! module prefix from `application.yml` — the shapes `eairp`'s controllers actually use.
 
+use code2api::config::Prefs;
 use code2api::resolve::{Config, Index, MemorySources};
 use code2api::route::{Route, Source, scan};
 use serde_json::json;
@@ -291,6 +292,111 @@ fn the_endpoint_annotations_answer_for_the_endpoint() {
         "the comment's own paragraphs are the description"
     );
     assert_eq!(noted.tags, ["规格"], "a handler that names none takes the class's `@Tag`");
+}
+
+/// A controller written the way a 2.0 project writes one: `@Api`, `@ApiOperation`, `@ApiParam`,
+/// `@ApiIgnore` — the same answers under the earlier names.
+fn legacy() -> MemorySources {
+    let mut src = MemorySources::new();
+    src.add(
+        "core/src/main/java/com/shop/OldController.java",
+        "package com.shop;\n\
+         import io.swagger.annotations.*;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         @RestController\n\
+         @RequestMapping(\"/old\")\n\
+         @Api(\"旧版分组\")\n\
+         public class OldController {\n\
+             @ApiOperation(value = \"旧版标题\", notes = \"旧版正文\", nickname = \"oldPage\", tags = {\"旧分页\"})\n\
+             @GetMapping(\"page\")\n\
+             public String page(@ApiParam(value = \"页码\", required = true) Integer page, @ApiIgnore String trace) {\n\
+                 return null;\n\
+             }\n\
+             @ApiOperation(hidden = true)\n\
+             @GetMapping(\"gone\")\n\
+             public String hidden() { return null; }\n\
+         }\n",
+    );
+    src
+}
+
+/// The same scan under the switches the 代码识别 page gives.
+fn scanned_with(src: &MemorySources, prefs: &Prefs) -> Vec<Route> {
+    let index = Index::scan_all(src);
+    let mut cfg = Config::load_with(src, prefs);
+    scan(&index, &mut cfg)
+}
+
+#[test]
+fn turning_the_three_point_dialect_off_leaves_the_doc_comment_alone_to_answer() {
+    let src = described();
+    let off = Prefs { swagger3: Some(false), ..Default::default() };
+    let routes = scanned_with(&src, &off);
+    assert_eq!(
+        shown(&routes),
+        ["GET /spec/page", "GET /spec/noted", "GET /spec/gone"],
+        "`@Operation(hidden = true)` is unread, so the handler is part of the API again"
+    );
+    let page = routes.iter().find(|r| r.function == "page").unwrap();
+    assert_eq!(
+        (page.summary.as_deref(), page.description.as_deref(), page.operation_id.as_deref()),
+        (Some("注释里的标题"), Some("注释里的正文。"), None),
+        "the comment says what the annotation no longer does, and the id was only ever written there"
+    );
+    assert_eq!(page.tags, Vec::<String>::new(), "the class's `@Tag` is unread and it wrote no comment");
+    assert_eq!(
+        page.responses,
+        vec![("404".to_string(), "没有这个页".to_string()), ("500".to_string(), "服务不可用".to_string())],
+        "`@ApiResponse` is a name both dialects write, so the other switch still reads it"
+    );
+    let names: Vec<&str> = page.args.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["page", "secret", "query", "gone"], "`@Parameter(hidden)` and `@Hidden` no longer speak");
+    assert_eq!(page.args[0].description.as_deref(), Some("分页页码"), "the `@param` line is what is left to say it");
+    assert_eq!(page.args[2].source, Source::Model, "an object nothing names is still read as a model");
+    let noted = routes.iter().find(|r| r.function == "noted").unwrap();
+    assert_eq!(noted.tags, Vec::<String>::new(), "the group name came from `@Tag`, not from the handler");
+}
+
+#[test]
+fn turning_both_dialects_off_leaves_their_answers_unread() {
+    let routes =
+        scanned_with(&described(), &Prefs { swagger3: Some(false), swagger2: Some(false), ..Default::default() });
+    let page = routes.iter().find(|r| r.function == "page").unwrap();
+    assert_eq!(page.responses, Vec::<(String, String)>::new(), "with neither switch the name answers nothing");
+    assert!(!page.deprecated, "`deprecated` was written inside `@Operation`");
+    assert_eq!(page.args[0].example, None);
+    assert!(!page.args[0].required, "a defaultValue written by Spring itself still says a request may leave it out");
+}
+
+#[test]
+fn turning_the_two_point_dialect_off_leaves_the_2_0_words_unread() {
+    let src = legacy();
+    let routes = scanned_with(&src, &Prefs::default());
+    let page = routes.iter().find(|r| r.function == "page").unwrap();
+    assert_eq!(
+        (page.summary.as_deref(), page.description.as_deref(), page.operation_id.as_deref(), page.tags.as_slice()),
+        (Some("旧版标题"), Some("旧版正文"), Some("oldPage"), &["旧分页".to_string()][..]),
+        "`@ApiOperation` answers the same questions `@Operation` does"
+    );
+    assert_eq!(shown(&routes), ["GET /old/page"], "`@ApiOperation(hidden = true)` takes the other handler out");
+    assert_eq!(
+        page.args.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+        ["page"],
+        "`@ApiIgnore` keeps an argument out of the contract"
+    );
+    assert!(page.args[0].required, "`@ApiParam(required = true)`");
+
+    let off = scanned_with(&src, &Prefs { swagger2: Some(false), ..Default::default() });
+    assert_eq!(
+        shown(&off),
+        ["GET /old/page", "GET /old/gone"],
+        "nothing hides the handler now, and `@Api` named no group either"
+    );
+    let bare = off.iter().find(|r| r.function == "page").unwrap();
+    assert_eq!(bare.summary, None);
+    assert_eq!(bare.tags, Vec::<String>::new());
+    assert_eq!(bare.args.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), ["page", "trace"]);
+    assert!(bare.args[0].required, "with the mark unread, Spring rules: an argument a request must carry");
 }
 
 /// A controller written the way `eairp` writes them: no `@Tag`, the group named in the class comment,

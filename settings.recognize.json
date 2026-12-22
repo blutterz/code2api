@@ -26,14 +26,14 @@
       "title": "FASTJSON（@JSONField / @JSONType，1.x 与 2 同认）",
       "group": "序列化",
       "default": true,
-      "description": "认 name / serialize / deserialize / format 与 @JSONType(ignores)。"
+      "description": "认 name / serialize / deserialize / format 与 @JSONType(ignores)，fastjson 与 fastjson2 的包名一起认。serialize/deserialize 写在不相干的访问器上（如 setter 上的 serialize）不产生效果。"
     },
     "swagger3": {
       "type": "boolean",
       "title": "Swagger / OpenAPI 3（@Tag @Operation @ApiResponse @Parameter @Schema @Hidden）",
       "group": "接口与模型注解",
       "default": true,
-      "description": "关掉后这些注解里的名称、说明、hidden 标记一律不读，文档退回注释与源码；写在注释里的 @ignore 仍然生效。"
+      "description": "关掉后这些注解里的名称、说明、hidden 标记一律不读，文档退回注释与源码；写在注释里的 @ignore 和 @Deprecated 不受影响。@ApiResponse 两代写法同名，另一项还开着就仍会读。"
     },
     "swagger2": {
       "type": "boolean",

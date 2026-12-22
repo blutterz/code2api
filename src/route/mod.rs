@@ -8,7 +8,7 @@
 pub mod jaxrs;
 pub mod spring;
 
-use crate::config::{Site, What};
+use crate::config::{Features, Site, What};
 use crate::lang::FileModel;
 use crate::lang::common::annotations;
 use crate::lang::doc::Doc;
@@ -263,7 +263,9 @@ pub(super) struct Bindings<'a> {
     pub wrapped: &'a [&'a str],
 }
 
-/// What the API annotations say about an endpoint, over the words the doc comment carries.
+/// What the API annotations say about an endpoint, over the words the doc comment carries. The 3.x
+/// and the 2.0 spelling answer to their own switch: a project that turned one off is read by the other
+/// alone, and `@Deprecated` and a doc comment belong to neither of them.
 #[derive(Clone, Default)]
 pub(super) struct Told {
     pub summary: Option<String>,
@@ -279,12 +281,12 @@ pub(super) struct Told {
 
 impl Told {
     /// What the class says about every endpoint it holds.
-    pub(super) fn on(class: &ClassDecl) -> Self {
+    pub(super) fn on(class: &ClassDecl, f: &Features) -> Self {
         let mut out = Self::default();
         for a in &class.anns {
             match a.simple() {
-                "Tag" => push(&mut out.tags, a.str_arg("name")),
-                "Api" => {
+                "Tag" if f.swagger3 => push(&mut out.tags, a.str_arg("name")),
+                "Api" if f.swagger2 => {
                     let listed = a.list_arg("tags");
                     if listed.is_empty() {
                         push(&mut out.tags, a.str_arg("value"));
@@ -293,7 +295,7 @@ impl Told {
                     }
                 }
                 // A class the source hides serves nothing a document should show.
-                "ApiIgnore" => out.drop = true,
+                "ApiIgnore" if f.swagger2 => out.drop = true,
                 _ => {}
             }
         }
@@ -306,15 +308,15 @@ impl Told {
     }
 
     /// Adds what the handler itself says, which answers for one endpoint only.
-    pub(super) fn merge(&mut self, f: &FnDecl) {
-        for a in &f.anns {
-            self.read(a);
+    pub(super) fn merge(&mut self, fun: &FnDecl, f: &Features) {
+        for a in &fun.anns {
+            self.read(a, f);
         }
     }
 
-    fn read(&mut self, a: &Annotation) {
+    fn read(&mut self, a: &Annotation, f: &Features) {
         match a.simple() {
-            "Operation" => {
+            "Operation" if f.swagger3 => {
                 self.summary = a.str_arg("summary").or(self.summary.take());
                 self.description = a.str_arg("description").or(self.description.take());
                 self.operation_id = a.str_arg("operationId").or(self.operation_id.take());
@@ -325,7 +327,7 @@ impl Told {
                 self.deprecated |= a.bool_arg("deprecated") == Some(true);
                 self.drop |= a.bool_arg("hidden") == Some(true);
             }
-            "ApiOperation" => {
+            "ApiOperation" if f.swagger2 => {
                 self.summary = a.str_arg("value").or_else(|| a.str_arg("summary")).or(self.summary.take());
                 self.description = a.str_arg("notes").or(self.description.take());
                 self.operation_id = a.str_arg("nickname").or(self.operation_id.take());
@@ -335,7 +337,8 @@ impl Told {
                 }
                 self.drop |= a.bool_arg("hidden") == Some(true);
             }
-            "Hidden" | "ApiIgnore" => self.drop = true,
+            "Hidden" if f.swagger3 => self.drop = true,
+            "ApiIgnore" if f.swagger2 => self.drop = true,
             "Deprecated" => {
                 self.deprecated = true;
                 // Kotlin's `@Deprecated("该接口已废弃")` says why; a reader of a deprecated endpoint
@@ -347,9 +350,10 @@ impl Told {
                     });
                 }
             }
-            "ApiResponse" => self.answer(a),
+            // Both dialects write this name, and the 2.0 spelling of the code is `code`/`message`.
+            "ApiResponse" if f.swagger3 || f.swagger2 => self.answer(a),
             // `@ApiResponses({@ApiResponse(…), …})`: the answers are written inside.
-            "ApiResponses" => {
+            "ApiResponses" if f.swagger3 || f.swagger2 => {
                 for inner in nested(a) {
                     self.answer(&inner);
                 }
@@ -369,6 +373,7 @@ impl Told {
     }
 }
 
+/// Adds a name to a list that says nothing twice.
 /// Adds a name to a list that says nothing twice.
 fn push(into: &mut Vec<String>, one: Option<String>) {
     if let Some(one) = one.filter(|n| !n.is_empty())
@@ -438,7 +443,7 @@ fn param(
     }
     let binding = b.sources.iter().find(|(name, _)| arg.has_ann(name));
     let ann = binding.and_then(|(name, _)| arg.ann(name));
-    let told = Spoken::of(&arg.anns);
+    let told = Spoken::of(&arg.anns, &cfg.features);
     if told.drop {
         return None;
     }
@@ -509,11 +514,11 @@ struct Spoken {
 }
 
 impl Spoken {
-    fn of(anns: &[Annotation]) -> Self {
+    fn of(anns: &[Annotation], f: &Features) -> Self {
         let mut out = Self::default();
         for a in anns {
             match a.simple() {
-                "Parameter" => {
+                "Parameter" if f.swagger3 => {
                     out.name = a.str_arg("name").or_else(|| out.name.take());
                     out.description = a.str_arg("description").or_else(|| out.description.take());
                     out.required = a.bool_arg("required").or(out.required);
@@ -521,14 +526,15 @@ impl Spoken {
                     out.deprecated |= a.bool_arg("deprecated") == Some(true);
                     out.drop |= a.bool_arg("hidden") == Some(true);
                 }
-                "ApiParam" => {
+                "ApiParam" if f.swagger2 => {
                     out.description = a.str_arg("value").or_else(|| out.description.take());
                     out.required = a.bool_arg("required").or(out.required);
                     out.example = a.str_arg("example").or_else(|| out.example.take());
                     out.default = a.str_arg("defaultValue").or_else(|| out.default.take());
                     out.drop |= a.bool_arg("hidden") == Some(true);
                 }
-                "Hidden" | "ApiIgnore" => out.drop = true,
+                "Hidden" if f.swagger3 => out.drop = true,
+                "ApiIgnore" if f.swagger2 => out.drop = true,
                 "Deprecated" => out.deprecated = true,
                 _ => {}
             }

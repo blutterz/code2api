@@ -124,7 +124,7 @@ pub fn routes<'a>(
     };
 
     let mut out = Vec::new();
-    let told = Told::on(class);
+    let told = Told::on(class, &cfg.features);
     for f in class.fns() {
         let site = Site::new(&file.path, &t.fqn, &f.name, &f.anns);
         if !f.is_public() || cfg.book.is_ignored(What::Method, &site, f.is_ignored()) {
@@ -134,7 +134,7 @@ pub fn routes<'a>(
             continue;
         }
         let mut told = told.clone();
-        told.merge(f);
+        told.merge(f, &cfg.features);
         if told.drop {
             continue;
         }

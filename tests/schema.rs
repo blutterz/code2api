@@ -870,6 +870,74 @@ fn turning_jackson_off_leaves_the_serializer_that_stays_on_to_speak() {
 }
 
 #[test]
+fn turning_the_three_point_dialect_off_leaves_the_doc_comment_to_describe() {
+    let (_, parts, _) =
+        read_pref(&swagger(None), &Prefs { swagger3: Some(false), ..Default::default() }, "Spec", "com.x.Spec");
+    let spec = &parts["Spec"];
+    assert_eq!(spec["description"], json!("注释里的说明"), "what `@Schema` no longer says, the comment says");
+    assert!(spec.get("title").is_none(), "`title` was the annotation's own");
+    let props = spec["properties"].as_object().unwrap();
+    assert!(props.contains_key("internal"), "`hidden = true` is unread, so the field stays in");
+    assert!(props.contains_key("login") && !props.contains_key("user_name"), "the source names it");
+    assert_eq!(props["id"], json!({ "type": "integer", "format": "int64" }), "no description, no example, no rewrite");
+    assert!(spec.get("required").is_none(), "`requiredMode` is read by nobody here");
+    assert_eq!(props["stamp"], json!({ "type": "integer", "format": "int64" }), "`implementation` no longer answers");
+}
+
+#[test]
+fn turning_the_two_point_dialect_off_leaves_its_words_unread() {
+    let (_, parts, _) =
+        read_pref(&swagger(None), &Prefs { swagger2: Some(false), ..Default::default() }, "Old", "com.x.Old");
+    let old = &parts["Old"];
+    assert_eq!(
+        old["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["code", "tmp"],
+        "`@ApiModelProperty(hidden = true)` is unread, and so is the name the model was filed under"
+    );
+    assert!(old.get("title").is_none() && old.get("description").is_none());
+    assert_eq!(old["properties"]["code"], json!({ "type": "integer", "format": "int32" }));
+    assert!(old.get("required").is_none());
+}
+
+#[test]
+fn turning_validation_off_leaves_the_constraints_unwritten() {
+    let (_, parts, _) =
+        read_pref(&checked_files(), &Prefs { validation: Some(false), ..Default::default() }, "Form", "com.x.Form");
+    let form = &parts["Form"];
+    assert!(form.get("required").is_none(), "`@NotBlank` and `@NotNull` no longer say a request carries them");
+    assert_eq!(form["properties"]["code"], json!({ "type": "string" }), "no length written");
+    assert_eq!(form["properties"]["items"], json!({ "type": "array", "items": { "type": "string" } }));
+    assert_eq!(form["properties"]["mode"], json!({ "type": "string" }), "a pattern the source wrote stays unwritten");
+    assert_eq!(form["properties"]["mail"], json!({ "type": "string" }), "`@Email` names no format either");
+}
+
+#[test]
+fn turning_paging_off_leaves_a_plugin_page_an_unread_name() {
+    let mut all = files();
+    all.push((
+        "m/src/main/java/com/x/Paging.java",
+        "package com.x;\n\
+         import com.baomidou.mybatisplus.extension.plugins.pagination.Page;\n\
+         import org.springframework.data.domain.PageImpl;\n\
+         public class Paging { Page<User> rows; PageImpl<User> spring; }\n",
+    ));
+    let off = Prefs { paging: Some(false), ..Default::default() };
+    let (one, parts, _) = read_pref(&all, &off, "Page<User>", "com.x.Paging");
+    assert_eq!(
+        one,
+        json!({ "description": "com.baomidou.mybatisplus.extension.plugins.pagination.Page：项目里没有它的源码" }),
+        "a page shape the scanner was told not to know stays a name, said rather than made up"
+    );
+    assert!(parts.get("PageUser").is_none());
+    let (spring, _, _) = read_pref(&all, &off, "PageImpl<User>", "com.x.Paging");
+    assert_eq!(
+        spring["properties"]["content"],
+        json!({ "type": "array", "items": { "$ref": "#/components/schemas/User" } }),
+        "Spring Data's page belongs to Spring, which is always read"
+    );
+}
+
+#[test]
 fn a_rule_can_say_what_a_type_arrives_as() {
     let mut files = files();
     files.push((

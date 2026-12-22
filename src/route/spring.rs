@@ -71,7 +71,7 @@ pub fn routes<'a>(
         bases,
         verbs,
         dedupe: duplicate_paths(cfg, &file.path),
-        told: Told::on(class),
+        told: Told::on(class, &cfg.features),
         module: named_module(class).unwrap_or_else(|| module_of(&file.path)),
     };
     let mut out = Vec::new();
@@ -110,7 +110,7 @@ fn handlers(
     let mut out = Vec::new();
     let module = module_of(&file.path);
     let mut told = scope.told.clone();
-    told.merge(f);
+    told.merge(f, &cfg.features);
     if told.drop {
         return out;
     }
@@ -128,7 +128,11 @@ fn handlers(
         let conditions =
             ["params", "headers", "consumes", "produces"].map(|name| conditions(cfg, &module, map.written, name));
         let [params, headers, consumes, produces] = conditions;
-        let (args, returns, answered) = signature(fold.classes(), cfg, &SPRING, file, &t.fqn, f);
+        // `@ParameterObject` is springdoc's word, not Spring's: switched off, the argument falls back
+        // to what its own type says, which is where a plain object lands anyway.
+        let bound: Vec<(&'static str, Source)> =
+            BINDINGS.iter().filter(|(name, _)| *name != "ParameterObject" || cfg.features.swagger3).copied().collect();
+        let (args, returns, answered) = signature(fold.classes(), cfg, &spring(&bound), file, &t.fqn, f);
         for verb in verbs(&map, &scope.verbs) {
             for base in &scope.bases {
                 for (path, unresolved) in &paths {
@@ -228,8 +232,9 @@ const BINDINGS: &[(&str, Source)] = &[
 
 /// Spring's own spellings of the questions every handler is asked. An argument no annotation names is
 /// read off its type, and nothing but a type marks what the container hands over.
-const SPRING: Bindings<'static> =
-    Bindings { sources: BINDINGS, supplied: None, injected: INJECTED, bare: None, wrapped: WRAPPED };
+fn spring<'a>(bound: &'a [(&'a str, Source)]) -> Bindings<'a> {
+    Bindings { sources: bound, supplied: None, injected: INJECTED, bare: None, wrapped: WRAPPED }
+}
 
 /// A mapping's `params`/`headers`/`consumes`/`produces` list, with `${…}` answered from the module.
 fn conditions(cfg: &mut Config, module: &str, ann: &Annotation, name: &str) -> Vec<String> {
