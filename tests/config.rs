@@ -401,3 +401,22 @@ fn a_pasted_file_is_read_only_so_far() {
     assert_eq!(cfg.issues[0].rule, "config.lines");
     assert!(cfg.issues[0].message.starts_with("设置页自定义规则："), "{:?}", cfg.issues[0]);
 }
+
+/// The box arrives holding the official header as a template, and the host sends an untouched
+/// setting as its default, so those lines run through the engine on every scan: they must answer
+/// for nothing, `#max.deep` above all, lest the template silence the number the page carries.
+#[test]
+fn the_template_the_page_ships_answers_for_nothing() {
+    let page: serde_json::Value = serde_json::from_str(include_str!("../settings.custom.json")).unwrap();
+    let text = page["properties"]["rules"]["default"].as_str().unwrap();
+    let prefs = Prefs { rules: Some(text.to_string()), ..Default::default() };
+    let cfg = Config::load_with(&MemorySources::new(), &prefs);
+    assert!(cfg.issues.is_empty(), "{:?}", cfg.issues);
+    assert_eq!(cfg.features.max_deep, DEEPEST, "no depth in the template: the page stays in charge");
+    assert!(cfg.book.rules().iter().all(|r| r.what().is_none()), "no line of the template decides anything");
+    assert_eq!(
+        cfg.book.notes().len(),
+        3,
+        "the three `#key=value` lines are known and inert, the header stays a comment"
+    );
+}

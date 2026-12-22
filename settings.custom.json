@@ -3,9 +3,9 @@
     "rules": {
       "type": "string",
       "title": "全局规则文本",
-      "default": "",
+      "default": "#configs\n#dev=false\n#auto.format.url=true\n#max.elements=512\n",
       "multiline": true,
-      "description": "代码识别的自定义规则：全局生效的 .apifox-helper.properties 文本，ignore.field=…、field.name=类.字段:新名、class.prefix.path=${server.servlet.context-path}、#max.deep=20，也可以用 [模块/**] 小节限定范围。按兼容方言读，所以官方那份规则文件可以直接贴进来；最多读 500 行，超出只在结果里提一条。工程里的 .code2api.properties / .apifox-helper.properties 优先于这里写的同名词。"
+      "description": "代码识别的自定义规则：全局生效的 .apifox-helper.properties 文本，ignore.field=…、field.name=类.字段:新名、class.prefix.path=${server.servlet.context-path}、#max.deep=20，也可以用 [模块/**] 小节限定范围。按兼容方言读，所以官方那份规则文件可以直接贴进来；最多读 500 行，超出只在结果里提一条。工程里的 .code2api.properties / .apifox-helper.properties 优先于这里写的同名词。开头那四行是官方规则文件的样子：删掉整段不影响扫描，只有 #max.deep 这一类我们真的读；它没写进默认值，是因为写了会盖掉「内置规则」页的层数框。"
     }
   }
 }
