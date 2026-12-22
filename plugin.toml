@@ -1,11 +1,11 @@
 id = "blutterz.code2api"
 name = "code2api"
-version = "0.4.1"
+version = "0.5.0"
 description = "不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。常量路径、模块前缀、泛型与继承、@ignore 规则都按源码里的写法算。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "上传问过的去处不再锁在插件存储里，改成工程自己的 .openidea/code2api.toml：项目 ID、接口目录、数据模型目录、模块、分支和三种导入方式都写在里面，每个代码模块一个 [[module]] 块，可以直接打开改，下次上传就按改后的走。表格回来了，而且就是这张文件的重读：底部「Apifox 对应关系」工具窗（Tools 菜单、命令面板里都能调出）一模块一行，格子显示 Apifox 里看到的名称并在后面带上它对应的 ID；双击一格直接改，写名称就去找 Apifox 的列表对出 ID（对不上的按新建留着），写「名称 (ID)」两边都记下，右键可以插入/删除行，「只看名称」一键收掉 ID。不想敲名字就选中一行按「编辑这一行」（或在行上按回车），插件照上传时那几个问题在 Apifox 的目录树里选，答完整行就写好；中途关掉问题什么都不会改。文件里只写 ID：名称作为行尾注释跟着，同一个来源、不用来回同步。设置页退成服务器、兜底目录和导入方式，加四个按钮（选择项目 / 测试令牌 / 打开文件 / 清除全部重来）；「清除全部重来」把文件清成空表并连旧存储一起删。写这个文件需要「写入工程文件」权限（只写这一个），没给就照常问、上传照旧。旧版本记住的答案第一次上传时自动搬进文件。"
+change-notes = "同一仓库的新克隆/工作树首次上传不再重头问：这台机器答过同一个 Git 远端（ssh/https 写法归一，另一个克隆答过也算）就沿用那份答案，确认框里写明「沿用」；工程里一旦有 .openidea/code2api.toml 就只认文件，记忆只是起点，「清除全部重来」把文件连同这份记忆一起删。认远端要多给一个 vcs.read 权限（只读一次远端地址，地址不出本机），不给就照常重新问。文件里写的目录名在 Apifox 树里撞上多个同名时不再取第一个：这次上传改为手选，选好的 ID 写回文件，确认摘要会说明。上传在发送前检查文档内容：源码注释或示例里出现 {{secret:…}} 会停下并报原因——这种占位符会被 IDE 换成真实令牌随请求发出，不该进 Apifox。扫描和上传读的是编辑器里的当前内容：控制器改完没保存也能直接传（从没存过盘的新文件除外）。Endpoints 面板仍按保存触发的重扫更新。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -15,12 +15,13 @@ activation = ["on-command:*", "on-view:targets", "on-file:**/*.java", "on-file:*
 [capabilities]
 required = ["project.read"]
 # The upload alone needs these; refusing them leaves the scan and the Endpoints panel working.
-optional = ["secrets", "storage", "project.write", "net:api.apifox.com", "net:setting:baseUrl"]
+optional = ["secrets", "storage", "project.write", "vcs.read", "net:api.apifox.com", "net:setting:baseUrl"]
 
 [capabilities.reasons]
 secrets = "保存 Apifox 的访问令牌。插件读不到它：请求发出前由 IDE 填入。"
 storage = "读出旧版本记住的上传去处，搬进工程的 .openidea/code2api.toml；「清除全部重来」也清掉它。"
 "project.write" = "把上传时选好的去处写进工程的 .openidea/code2api.toml，下次不用重问，也可以自己改。只写这一个文件。"
+"vcs.read" = "读一次 Git 远端地址，只为认出「同一个仓库的另一个克隆」：新克隆首次上传沿用这台机器上次答过的去处，确认框里会写明。地址不出本机。"
 "net:api.apifox.com" = "列出可选的 Apifox 项目，以及上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
 "net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
 
