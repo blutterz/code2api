@@ -356,6 +356,26 @@ fn a_deep_chain_is_followed_and_then_cut_with_a_said_reason() {
     assert_eq!(parts, json!({}), "what the reader stopped following is not filed as a model");
 }
 
+/// The number the page gives is the number cut at, and a rules text out-specifies it all the way
+/// down to the reader.
+#[test]
+fn the_depth_read_is_the_depth_cut_at() {
+    let written = "R<R<R<R<User>>>>";
+    let page = Prefs { max_deep: Some(3.0), ..Default::default() };
+    let (far, parts, notes) = read_pref(&files(), &page, written, "com.x.Doc");
+    assert_eq!(far["description"].as_str().unwrap(), "User：类型链超过 3 层，未继续展开");
+    assert!(notes.iter().any(|n| n.contains("超过 3 层")), "said beside the field as well: {notes:?}");
+    assert_eq!(parts, json!({}), "what the reader stopped following is not filed as a model");
+
+    let rules = Prefs { max_deep: Some(3.0), rules: Some("#max.deep=2\n".into()), ..Default::default() };
+    let (far, _, _) = read_pref(&files(), &rules, written, "com.x.Doc");
+    assert_eq!(
+        far["description"].as_str().unwrap(),
+        "R<User>：类型链超过 2 层，未继续展开",
+        "the page said three, the file said two, and the file was read"
+    );
+}
+
 /// A class whose every field carries a Jackson opinion, and the two accessors that carry one too.
 const DTO: &str = "m/src/main/java/com/x/Dto.java";
 

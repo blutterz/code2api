@@ -5,6 +5,7 @@ use code2api::Code2Api;
 use openidea_plugin::HttpResponse;
 use openidea_plugin::Plugin;
 use openidea_plugin::endpoints::EndpointsProvider;
+use openidea_plugin::host;
 use openidea_plugin::mock::MockHost;
 use serde_json::{Value, json};
 
@@ -125,6 +126,73 @@ const SUPPLIER: &str = "package com.shop;\n\
      public class SupplierController {\n\
          @PostMapping(\"add\") public String add() { return null; }\n\
      }\n";
+
+const RESOURCE: &str = "package com.shop;\n\
+     import jakarta.ws.rs.*;\n\
+     @Path(\"/orders\")\n\
+     public class OrderResource {\n\
+         @GET public String list() { return null; }\n\
+     }\n";
+
+/// The panel as the settings page leaves it. `settings` are raw JSON answers, keyed as the page keys them.
+fn listed(files: &[(&str, &str)], settings: &[(&str, &str)]) -> Vec<String> {
+    let mock = MockHost::install();
+    for (key, value) in settings {
+        mock.set_setting(key, value);
+    }
+    for (path, text) in files {
+        mock.add_file(path, text);
+    }
+    Code2Api::default().endpoints(&mock.invocation()).unwrap().into_iter().map(|e| e.path).collect()
+}
+
+/// What the 代码识别 page says is what the scan reads: no switch is decorative.
+#[test]
+fn the_recognition_page_holds_the_last_word() {
+    let both = [
+        ("core/src/main/java/com/shop/OperatorController.java", CONTROLLER),
+        ("core/src/main/java/com/shop/OrderResource.java", RESOURCE),
+    ];
+    assert_eq!(listed(&both, &[]), ["/basic/operator/pageList", "/orders"], "everything on by default");
+    assert_eq!(
+        listed(&both, &[("jaxrs", "false")]),
+        ["/basic/operator/pageList"],
+        "a framework off leaves its routes out, the other one's in"
+    );
+    assert_eq!(
+        listed(&both, &[("rules", "\"ignore.path = /basic/operator/**\"")]),
+        ["/orders"],
+        "the rules box reads like one more properties file"
+    );
+}
+
+/// The depth is the one answer the page gives that travels all the way into the document.
+#[test]
+fn a_shallower_depth_stops_the_reader_that_writes_the_document() {
+    let deep = "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         import java.util.List;\n\
+         @RestController\n\
+         public class TreeController {\n\
+             @GetMapping(\"/tree\") public List<List<List<List<String>>>> tree() { return null; }\n\
+         }\n";
+    let written = |depth: Option<&str>| {
+        let mock = MockHost::install().with_capabilities(&["project.read", "project.write"]);
+        mock.set_project_root(Some("/home/dev/shop"));
+        mock.add_file("core/src/main/java/com/shop/TreeController.java", deep);
+        if let Some(d) = depth {
+            mock.set_setting("max_deep", d);
+        }
+        mock.answer_next_prompt(Some(&["/home/dev/shop/docs/openapi.json"]));
+        Code2Api::default().run_command("export", &mock.invocation(), None).unwrap();
+        host::project_of("/home/dev/shop").unwrap().read_file("docs/openapi.json").unwrap()
+    };
+    let given = written(Some("3"));
+    assert!(given.contains("类型链超过 3 层"), "{given}");
+    let default = written(None);
+    assert!(!default.contains("类型链超过"), "{default}");
+    assert!(default.contains("\"items\""), "ten layers are enough to unfold four of them");
+}
 
 /// The success counters of an import answer, in the shape Apifox sends them.
 const IMPORTED: &str =

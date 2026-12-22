@@ -23,9 +23,6 @@ use crate::route::Param;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// How deep type arguments nest before a shape is a guess rather than a reading.
-const DEEPEST: usize = 10;
-
 /// A type whose names have been answered, so the file it was written in no longer matters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Goal {
@@ -222,8 +219,9 @@ impl<'a, 'b> Registry<'a, 'b> {
     /// Turns a written type into an answered one, recursing through its arguments. The error is the
     /// sentence a field description can carry: which type, and what stopped the reader.
     fn goal(&mut self, ty: &Ty, ctx: &Ctx<'_>, depth: usize) -> Result<Goal, String> {
-        if depth > DEEPEST {
-            return Err(format!("{}：类型链超过 {DEEPEST} 层，未继续展开", ty.display()));
+        let deepest = self.features.max_deep;
+        if depth > deepest {
+            return Err(format!("{}：类型链超过 {deepest} 层，未继续展开", ty.display()));
         }
         let mut args: Vec<Goal> = Vec::new();
         for arg in ty.args() {

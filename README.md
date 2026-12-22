@@ -11,6 +11,7 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 > 图片待补，路径为计划位置；补上后即为本页顶部的界面速览。
 
 - Endpoints 面板（扫描结果）：`docs/screenshots/endpoints-panel.png`
+- 代码识别设置页（开关、层数、全局规则）：`docs/screenshots/recognize-settings.png`
 - 上传时的问答（右键包 › code2api › 上传接口文档到 Apifox）：`docs/screenshots/upload-questions.png`
 - Apifox 对应关系表（底部面板，直接改表就是改文件）：`docs/screenshots/targets-table.png`
 - 导出 OpenAPI 文档的结果：`docs/screenshots/export-openapi.png`
@@ -40,6 +41,8 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 - 模块前缀读每个模块自己的 `application*.yml|yaml|properties`、`bootstrap*`。
 - 改完**没保存也能扫、能传**：读的是编辑器里的当前内容。只有从没存过盘的新文件不在其列——先保存一次。
 - 结果进 IDE 的 Endpoints 面板，按 `plugin.toml` 里声明的文件变更重扫。
+- 认哪些注解、类型展开到第几层、全局忽略规则写在哪儿：设置 › 插件 › Code2Api › **代码识别**。
+  设置每次扫描现读，但面板不会自己动——改完按那页的「重新扫描接口」。
 - 文档注释（Java 的 `/** */`、Kotlin 的 `///`）进接口摘要与参数说明；没有 `@Tag` 时，
   类自己的文档注释就是分组名——控制器写成中文注释的工程不用再补注解。
 - `@Operation(hidden = true)` 和 `@ignore` 一样把接口挡在文档外，私有方法不参与；
@@ -68,6 +71,13 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 **忽略规则**
 
 - `.apifox-helper.properties`（沿用 IDEA 版 Apifox Helper 的写法）和 `.code2api.properties`。
+- 设置页 › 代码识别 › **自定义规则** 里写的文本是同一台引擎读的，相当于工程根多放一份兼容方言的
+  文件：先读它，再读工程里的文件，所以同名的键以工程里的为准。最多读 500 行，整份文件误贴进来时
+  只多一条提示，不拖住扫描。
+- 官方那份规则里的 `#max.deep=20` 这类写法也认：`#` 后面跟一个键名和一个 `=` 就是设置，其余的
+  `#` 行还是注释。有消费者的只有 `#max.deep`，`#dev`、`#auto.format.url`、`#max.elements` 会留在
+  提示里说明「读到但暂不生效」。它覆盖设置页的层数，只认根作用域——设置页与工程根的规则文件；
+  某个模块自己写的那个数不改别的模块，也不改这里。
 - 认这些键：`ignore.field` / `field.ignore`、`ignore.class`、`ignore.param`、`ignore.method`、
   `ignore.path`、`ignore.annotation`、`allow.field`、`field.name`、`class.prefix.path`、
   `properties.additional`、`json.rule.convert[...]`。
@@ -114,7 +124,24 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 - 结果按接口、数据模型分开报数，新建的目录也按**接口目录 / 数据模型目录**分开说；有失败就不说成功，
   失败的批次和已导入的份数都写出来。
 
-**设置面板**（设置 › 插件 › Code2Api › 上传到 Apifox）
+**设置面板**（设置 › 插件 › Code2Api，两页：代码识别、上传到 Apifox）
+
+*代码识别*
+
+- 8 个开关管的是**读不读**，不是准不准：关掉一家，它那些注解里的名字、说明、`hidden` 标记一律不进
+  文档，接口退回注释与源码。默认全开。`@Deprecated` 和注释里的 `@ignore` 不属于任何库，任何开关都
+  不影响它们。
+- Spring 恒开，不给开关（官方亦然）。JAX-RS、Jackson、GSON、Fastjson、Swagger 3、Swagger 2、
+  Bean Validation、MyBatis-Plus / PageHelper 分页各一项。
+- 关掉 Swagger 2 那项，被 `@ApiIgnore` 藏起来的接口会重新出现——这是「完全不读」的一致语义，
+  不是漏判。`@ApiResponse` 两代同名，另一项还开着就仍会读。
+- **类型展开最大层数**：默认 10，与 IDEA 版 Apifox Helper 的 `#max.deep` 一致；超出会在结果里说明
+  停在哪一层。规则文本写了 `#max.deep` 时以它为准。
+- **自定义规则**：一框全局生效的 `.apifox-helper.properties` 文本，见上面「忽略规则」。
+- 按钮：**重新扫描接口**。设置是每次扫描现读的，但面板不会自己动——SDK 1.25 没给插件刷新接口列表的
+  通道，勾完开关按这个按钮看结果。
+
+*上传到 Apifox*
 
 - 身份认证：公网 SaaS 或私有化部署地址。
 - 导入：接口上级目录（所有模块共用的兜底目录）、匹配到相同接口时、匹配到相同数据模型时（各是独立

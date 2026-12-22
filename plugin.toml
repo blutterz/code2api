@@ -40,6 +40,12 @@ id = "recognize"
 title = "代码识别"
 schema = "settings.recognize.json"
 
+# A switch takes effect on the next scan, and the panel does not move by itself: SDK 1.25 gives a
+# plugin no way to ask the IDE to refresh its endpoints, so the page carries the rescan.
+[[contributes.settings.pages.actions]]
+title = "重新扫描接口"
+command = "scan"
+
 [[contributes.settings.pages]]
 id = "upload"
 title = "上传到 Apifox"
