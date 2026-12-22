@@ -67,6 +67,28 @@ fn a_controller_answers_on_the_panel_and_the_command_says_so() {
     assert!(plugin.run_command("nope", &mock.invocation(), None).is_err());
 }
 
+/// The panel files a row under this word, and the IDE's own scan files the same route under the bare
+/// `Spring` — two rows nobody can tell apart. Naming who read it is what makes the filter usable.
+#[test]
+fn a_panel_row_says_which_plugin_read_it() {
+    let mock = MockHost::install();
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    mock.add_file(
+        "core/src/main/java/com/shop/CouponResource.java",
+        "package com.shop;\n\
+         import jakarta.ws.rs.GET;\n\
+         import jakarta.ws.rs.Path;\n\
+         @Path(\"/coupons\")\n\
+         public class CouponResource {\n\
+         \x20   @GET\n\x20   public String list() { return \"[]\"; }\n\
+         }\n",
+    );
+    let found = Code2Api::default().endpoints(&mock.invocation()).unwrap();
+    let mut read = found.into_iter().map(|e| e.framework).collect::<Vec<_>>();
+    read.sort();
+    assert_eq!(read, ["code2api · JAX-RS", "code2api · Spring"], "one label per family, both ours");
+}
+
 #[test]
 fn the_rules_and_the_module_config_reach_the_panel() {
     let rows = panel(&[

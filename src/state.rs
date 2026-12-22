@@ -175,6 +175,9 @@ impl Host {
     /// The scan as the IDE lists it: one row per route, at the handler that declares it. The host
     /// throws away a whole batch over one row it cannot read, so a route past its limits stays out
     /// of the panel instead of taking the project's other routes with it.
+    /// The family is named with the plugin in front of it: the panel groups rows by this string, and
+    /// the IDE's own scan files the same routes under the bare `Spring` / `JAX-RS`, so a row that
+    /// cannot say who read it is indistinguishable from the one the IDE guessed.
     pub fn endpoints(&self, routes: &[Route]) -> Vec<Endpoint> {
         routes
             .iter()
@@ -182,7 +185,7 @@ impl Host {
             .map(|r| Endpoint {
                 method: r.method.clone().filter(|m| is_verb(m)),
                 path: r.path.clone(),
-                framework: r.framework.to_string(),
+                framework: format!("code2api · {}", r.framework),
                 handler: Some(format!("{}#{}", r.class, r.function)),
                 location: Location {
                     path: self.absolute(&r.file),
