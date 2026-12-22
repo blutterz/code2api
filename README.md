@@ -8,17 +8,20 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 
 ## 截图
 
-> 后四张待补，路径为计划位置；补上后即为本页顶部的界面速览。
+日常打交道的是四处：Endpoints 面板看扫出来的接口，设置页定识别规则，右键菜单跑上传与导出，
+底部两张表管对应关系和导入结果。
 
 - Endpoints 面板（扫描结果，用面板顶部的 **框架** 筛掉 IDE 自带的那一份）：
-  `docs/screenshots/endpoints-panel.png`
-- 内置规则页（框架开关）：`docs/screenshots/builtin-settings.png`；同页往下是类型层数与重新扫描：
-  `docs/screenshots/builtin-settings-deep.png`
-- 自定义规则页（全局规则文本、密钥）：`docs/screenshots/custom-settings.png`
-- 上传时的问答（右键包 › code2api › 上传接口文档到 Apifox）：`docs/screenshots/upload-questions.png`
-- Apifox 对应关系表（底部面板，直接改表就是改文件）：`docs/screenshots/targets-table.png`
-- 导入结果表（同一面板的另一个页签，每批一行）：`docs/screenshots/results-table.png`
-- 导出 OpenAPI 文档的结果：`docs/screenshots/export-openapi.png`
+  [endpoints-panel.png](docs/screenshots/endpoints-panel.png)
+- 内置规则页（框架开关）：[builtin-settings.png](docs/screenshots/builtin-settings.png)；同页往下是类型层数与重新扫描：
+  [builtin-settings-deep.png](docs/screenshots/builtin-settings-deep.png)
+- 自定义规则页（全局规则文本、密钥）：[custom-settings.png](docs/screenshots/custom-settings.png)
+- 上传时的问答（右键包 › code2api › 上传接口文档到 Apifox）：[upload-questions.png](docs/screenshots/upload-questions.png)
+- Apifox 对应关系表（底部面板，直接改表就是改文件）：[targets-table.png](docs/screenshots/targets-table.png)
+- 导入结果表（同一面板的另一个页签，每批一行，留着最近一次上传）：
+  [results-table.png](docs/screenshots/results-table.png)
+- 导出 OpenAPI 文档的结果（通知里写明写到哪、有多少接口与数据模型）：
+  [export-openapi.png](docs/screenshots/export-openapi.png)
 
 ## 解决的是哪几件麻烦事
 
