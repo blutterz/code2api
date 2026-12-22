@@ -4,9 +4,11 @@
 //! Reading the files off disk, and the `application.yml` values their placeholders refer to,
 //! belongs to `resolve::config`.
 
+pub mod features;
 pub mod glob;
 pub mod ignore;
 
+pub use features::{DEEPEST, Features, Prefs};
 pub use glob::{matches, matches_any_segment, matches_route};
 pub use ignore::{Attr, Decision, Kind, Rule, RuleBook, Site, Term, What};
 

@@ -34,6 +34,12 @@ description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在�
 [contributes.settings]
 title = "Code2Api"
 
+# Which annotation families the scan reads. First, because recognition is why the plugin is installed.
+[[contributes.settings.pages]]
+id = "recognize"
+title = "代码识别"
+schema = "settings.recognize.json"
+
 [[contributes.settings.pages]]
 id = "upload"
 title = "上传到 Apifox"

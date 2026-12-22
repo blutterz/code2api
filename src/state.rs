@@ -5,12 +5,13 @@
 //! turns a scan into the rows the Endpoints panel lists, validating each against what the host
 //! accepts so one unreadable route cannot drop the rest of the project's with it.
 
+use crate::config::Prefs;
 use crate::lang::issue::Issue;
 use crate::openapi::{self, Built};
 use crate::resolve::{Classes, Config, Index, Sources, is_build_output};
 use crate::route::{Route, scan};
 use openidea_plugin::endpoints::Endpoint;
-use openidea_plugin::{Error, Invocation, Location, Position, Project, Range};
+use openidea_plugin::{Error, Invocation, Location, Position, Project, Range, host};
 use std::collections::BTreeSet;
 
 /// Source files read per project. Past this a scan keeps the files it listed and says so, rather
@@ -163,7 +164,7 @@ impl Host {
     /// Parses the project and answers what HTTP it serves.
     pub fn report(&self) -> Report {
         let mut index = Index::scan_all(self);
-        let mut cfg = Config::load(self);
+        let mut cfg = Config::load_with(self, &prefs());
         let routes = scan(&index, &mut cfg);
         let files = index.models().count();
         let mut issues = std::mem::take(&mut index.issues);
@@ -209,6 +210,23 @@ impl Sources for Host {
     fn read(&self, path: &str) -> Option<String> {
         let absolute = self.absolute(path);
         self.project.read_file(&absolute).ok()
+    }
+}
+
+/// What the recognition settings page says, read fresh every scan: the plugin caches nothing, so
+/// turning a switch takes effect on the next scan, export or upload without any event to wait for.
+fn prefs() -> Prefs {
+    Prefs {
+        jaxrs: host::setting_bool("jaxrs"),
+        jackson: host::setting_bool("jackson"),
+        gson: host::setting_bool("gson"),
+        fastjson: host::setting_bool("fastjson"),
+        swagger3: host::setting_bool("swagger3"),
+        swagger2: host::setting_bool("swagger2"),
+        validation: host::setting_bool("validation"),
+        paging: host::setting_bool("paging"),
+        max_deep: host::setting_number("max_deep"),
+        rules: host::setting_string("rules"),
     }
 }
 

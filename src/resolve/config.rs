@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use super::{Sources, dir_of, module_of};
-use crate::config::{Rule, RuleBook, is_native, is_rules_file};
+use crate::config::{Features, Prefs, Rule, RuleBook, is_native, is_rules_file};
 use crate::lang::issue::Issue;
 
 /// `${server.servlet.context-path}` and its Spring Boot 1.x spelling.
@@ -36,6 +36,8 @@ impl Expanded {
 pub struct Config {
     /// The rules of every rules file, each scoped to the directory its file sat in.
     pub book: RuleBook,
+    /// Which annotation families the scan reads, from the settings page.
+    pub features: Features,
     /// Lines the engine could not read, prefixed with the file they came from.
     pub issues: Vec<Issue>,
     /// module → flat property → value. The project root is module `""`.
@@ -48,7 +50,12 @@ impl Config {
     /// Reads every rules and config file the project offers. Nothing here fails a scan: an
     /// unreadable file costs an issue, and an unknown placeholder costs an [`Expanded::unresolved`] name.
     pub fn load(src: &dyn Sources) -> Self {
-        let mut me = Config::default();
+        Self::load_with(src, &Prefs::default())
+    }
+
+    /// The same, with the settings page answered: the scan runs on its switches.
+    pub fn load_with(src: &dyn Sources, prefs: &Prefs) -> Self {
+        let mut me = Config { features: Features::of(prefs), ..Config::default() };
         let paths = src.paths();
         let owned: Vec<&str> = paths.iter().map(|p| p.as_str()).filter(|p| !super::is_build_output(p)).collect();
         let configs: Vec<&str> = owned.iter().copied().filter(|p| is_spring_config(file_name(p))).collect();
