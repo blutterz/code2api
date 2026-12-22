@@ -1,14 +1,20 @@
 //! Routes: the endpoints a project's sources declare, read as the server would serve them.
 //!
 //! A framework module turns annotations into paths; the parts every framework shares — how a class
-//! prefix and a method path join, how a path is normalised — live here so Spring, JAX-RS and Feign
-//! cannot drift apart in what `/user/{id}` means.
+//! prefix and a method path join, how a path is normalised, how a handler's signature and its API
+//! annotations are read — live here so Spring, JAX-RS and Feign cannot drift apart in what
+//! `/user/{id}` means, or in what `@Operation(summary)` is worth.
 
 pub mod spring;
 
-use crate::lang::jvm::{Annotation, ClassKind};
-use crate::lang::typeexpr::Ty;
-use crate::resolve::{Classes, Config, Index};
+use crate::config::{Site, What};
+use crate::lang::FileModel;
+use crate::lang::common::annotations;
+use crate::lang::doc::Doc;
+use crate::lang::jvm::{AnnValue, Annotation, Arg, ClassDecl, ClassKind, FnDecl};
+use crate::lang::lexer::lex;
+use crate::lang::typeexpr::{Ty, TyKind};
+use crate::resolve::{Classes, Config, Folder, Index, scalar};
 
 /// Where a handler argument's value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +228,444 @@ pub fn overlap(base: &str, path: &str) -> String {
     let ps: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
     let shared = (1..=bs.len().min(ps.len())).filter(|k| bs[bs.len() - k..] == ps[..*k]).max().unwrap_or(0);
     join(&b, &normalize(&ps[shared..].join("/")))
+}
+
+/// The names one framework's handler signatures are written with: which annotation binds an argument
+/// to which part of the request, which types the container supplies, and which return type only
+/// carries a body. Every framework is asked the same questions of a method; these tables are where
+/// the answers differ.
+pub(super) struct Bindings<'a> {
+    /// Annotation simple name, and the request part it reads.
+    pub sources: &'a [(&'a str, Source)],
+    /// Argument types the handler is handed rather than the request carries: not part of the contract.
+    pub injected: &'a [&'a str],
+    /// Return types that carry a body rather than being one.
+    pub wrapped: &'a [&'a str],
+}
+
+/// What the API annotations say about an endpoint, over the words the doc comment carries.
+#[derive(Clone, Default)]
+pub(super) struct Told {
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub operation_id: Option<String>,
+    pub tags: Vec<String>,
+    pub deprecated: bool,
+    /// `@Operation(hidden = true)`, `@Hidden`, `@ApiIgnore`: the endpoint is not part of the API.
+    pub drop: bool,
+    /// The status codes the handler declares beside 200, as (`"404"`, "未找到").
+    pub responses: Vec<(String, String)>,
+}
+
+impl Told {
+    /// What the class says about every endpoint it holds.
+    pub(super) fn on(class: &ClassDecl) -> Self {
+        let mut out = Self::default();
+        for a in &class.anns {
+            match a.simple() {
+                "Tag" => push(&mut out.tags, a.str_arg("name")),
+                "Api" => {
+                    let listed = a.list_arg("tags");
+                    if listed.is_empty() {
+                        push(&mut out.tags, a.str_arg("value"));
+                    } else {
+                        out.tags = listed;
+                    }
+                }
+                // A class the source hides serves nothing a document should show.
+                "ApiIgnore" => out.drop = true,
+                _ => {}
+            }
+        }
+        // No `@Tag`/`@Api` to name the group: the class's own doc comment does, which is what a team
+        // writes when it documents the controller in Chinese rather than annotating it.
+        if out.tags.is_empty() {
+            push(&mut out.tags, class.summary().map(str::to_string));
+        }
+        out
+    }
+
+    /// Adds what the handler itself says, which answers for one endpoint only.
+    pub(super) fn merge(&mut self, f: &FnDecl) {
+        for a in &f.anns {
+            self.read(a);
+        }
+    }
+
+    fn read(&mut self, a: &Annotation) {
+        match a.simple() {
+            "Operation" => {
+                self.summary = a.str_arg("summary").or(self.summary.take());
+                self.description = a.str_arg("description").or(self.description.take());
+                self.operation_id = a.str_arg("operationId").or(self.operation_id.take());
+                let listed = a.list_arg("tags");
+                if !listed.is_empty() {
+                    self.tags = listed;
+                }
+                self.deprecated |= a.bool_arg("deprecated") == Some(true);
+                self.drop |= a.bool_arg("hidden") == Some(true);
+            }
+            "ApiOperation" => {
+                self.summary = a.str_arg("value").or_else(|| a.str_arg("summary")).or(self.summary.take());
+                self.description = a.str_arg("notes").or(self.description.take());
+                self.operation_id = a.str_arg("nickname").or(self.operation_id.take());
+                let listed = a.list_arg("tags");
+                if !listed.is_empty() {
+                    self.tags = listed;
+                }
+                self.drop |= a.bool_arg("hidden") == Some(true);
+            }
+            "Hidden" | "ApiIgnore" => self.drop = true,
+            "Deprecated" => {
+                self.deprecated = true;
+                // Kotlin's `@Deprecated("该接口已废弃")` says why; a reader of a deprecated endpoint
+                // is exactly the person who needs that sentence.
+                if let Some(marked) = a.str_arg("message").or_else(|| a.str_arg("value")).filter(|t| !t.is_empty()) {
+                    self.description = Some(match self.description.take() {
+                        Some(old) => format!("{old}\n\n已废弃：{marked}"),
+                        None => marked,
+                    });
+                }
+            }
+            "ApiResponse" => self.answer(a),
+            // `@ApiResponses({@ApiResponse(…), …})`: the answers are written inside.
+            "ApiResponses" => {
+                for inner in nested(a) {
+                    self.answer(&inner);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn answer(&mut self, a: &Annotation) {
+        let code = a
+            .str_arg("responseCode")
+            .or_else(|| a.arg("code").map(|v| v.raw().trim_matches('"').to_string()))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        let text = a.str_arg("description").or_else(|| a.str_arg("message")).unwrap_or_default();
+        self.responses.push((code, text));
+    }
+}
+
+/// Adds a name to a list that says nothing twice.
+fn push(into: &mut Vec<String>, one: Option<String>) {
+    if let Some(one) = one.filter(|n| !n.is_empty())
+        && !into.contains(&one)
+    {
+        into.push(one);
+    }
+}
+
+/// The annotations written as an argument of another one. The lexer leaves the `@` out of an
+/// expression, so the text is read back as the annotation it was.
+fn nested(a: &Annotation) -> Vec<Annotation> {
+    let mut out = Vec::new();
+    for arg in &a.args {
+        let mut texts = Vec::new();
+        collect(&arg.value, &mut texts);
+        for text in texts {
+            let written = format!("@{text}");
+            let lexed = lex(&written, false);
+            out.extend(annotations(&lexed.ts, 0).0);
+        }
+    }
+    out
+}
+
+fn collect(value: &AnnValue, into: &mut Vec<String>) {
+    match value {
+        AnnValue::Expr(text) if !text.trim().is_empty() => into.push(text.trim().to_string()),
+        AnnValue::Array(items) => items.iter().for_each(|v| collect(v, into)),
+        _ => {}
+    }
+}
+
+/// What a handler takes and what it gives back: read once per handler, as the conditions are, since
+/// none of it depends on which path or verb answered.
+pub(super) fn signature(
+    classes: &Classes<'_>,
+    cfg: &mut Config,
+    b: &Bindings,
+    file: &FileModel,
+    ty: &str,
+    f: &FnDecl,
+) -> (Vec<Param>, Option<Ty>, Option<String>) {
+    let args = f.params.iter().filter_map(|a| param(classes, cfg, b, file, ty, a, f.doc.as_ref())).collect();
+    let told: Option<(Ty, Option<String>)> = f
+        .ret
+        .clone()
+        .map(|ret| (ret, None))
+        .or_else(|| inferred(classes, file, ty, f).map(|(ret, at)| (ret, Some(at))));
+    (args, told.as_ref().and_then(|(ret, _)| returns(Some(ret), b)), told.and_then(|(_, at)| at))
+}
+
+/// One argument: where its value comes from, and what it holds. `None` when the container supplies it,
+/// when the project's rules drop it, or when there is nothing to name it by.
+fn param(
+    classes: &Classes<'_>,
+    cfg: &mut Config,
+    b: &Bindings,
+    file: &FileModel,
+    ty: &str,
+    arg: &Arg,
+    doc: Option<&Doc>,
+) -> Option<Param> {
+    let written = arg.ty.as_ref()?;
+    if b.injected.iter().any(|name| written.is(name)) {
+        return None;
+    }
+    let binding = b.sources.iter().find(|(name, _)| arg.has_ann(name));
+    let ann = binding.and_then(|(name, _)| arg.ann(name));
+    let told = Spoken::of(&arg.anns);
+    if told.drop {
+        return None;
+    }
+    let source = match binding {
+        Some((_, source)) => *source,
+        // No annotation to ask: a value is one request field, an upload is a part, and anything else
+        // is an object Spring builds out of the request — a model, not a parameter.
+        None if scalar(written.base_simple()) => Source::Query,
+        None if written.is("MultipartFile") => Source::Form,
+        None if declares_enum(classes, file, ty, written) => Source::Query,
+        None => Source::Model,
+    };
+    // The request's name: the annotation says it when the source spells one, as `@RequestParam("sortBy")`
+    // and Kotlin's `@RequestParam("sortBy") sortBy: String` both do.
+    let name = ann
+        .and_then(|a| a.str_arg("name").or_else(|| a.str_arg("value")))
+        .or(told.name)
+        .or_else(|| arg.name.clone())
+        .filter(|n| !n.is_empty())?;
+    let site = Site::new(&file.path, ty, &name, &arg.anns);
+    if cfg.book.is_ignored(What::Param, &site, false) {
+        return None;
+    }
+    let default = ann.and_then(|a| a.str_arg("defaultValue")).or(told.default).filter(|d| !d.is_empty());
+    Some(Param {
+        required: match source {
+            Source::Model => false,
+            _ => {
+                default.is_none()
+                    && told.required.unwrap_or_else(|| ann.and_then(|a| a.bool_arg("required")).unwrap_or(true))
+            }
+        },
+        description: told.description.or_else(|| doc.and_then(|d| documented(d, &name))),
+        name,
+        source,
+        ty: Some(written.clone()),
+        default,
+        anns: arg.anns.clone(),
+        deprecated: told.deprecated,
+        example: told.example,
+    })
+}
+
+/// What the API annotations say about one argument, beside what binds it: `@Parameter` and its 2.0
+/// spelling `@ApiParam`, and the marks that take the argument out of the endpoint.
+#[derive(Default)]
+struct Spoken {
+    name: Option<String>,
+    description: Option<String>,
+    required: Option<bool>,
+    example: Option<String>,
+    default: Option<String>,
+    deprecated: bool,
+    drop: bool,
+}
+
+impl Spoken {
+    fn of(anns: &[Annotation]) -> Self {
+        let mut out = Self::default();
+        for a in anns {
+            match a.simple() {
+                "Parameter" => {
+                    out.name = a.str_arg("name").or_else(|| out.name.take());
+                    out.description = a.str_arg("description").or_else(|| out.description.take());
+                    out.required = a.bool_arg("required").or(out.required);
+                    out.example = a.str_arg("example").or_else(|| out.example.take());
+                    out.deprecated |= a.bool_arg("deprecated") == Some(true);
+                    out.drop |= a.bool_arg("hidden") == Some(true);
+                }
+                "ApiParam" => {
+                    out.description = a.str_arg("value").or_else(|| out.description.take());
+                    out.required = a.bool_arg("required").or(out.required);
+                    out.example = a.str_arg("example").or_else(|| out.example.take());
+                    out.default = a.str_arg("defaultValue").or_else(|| out.default.take());
+                    out.drop |= a.bool_arg("hidden") == Some(true);
+                }
+                "Hidden" | "ApiIgnore" => out.drop = true,
+                "Deprecated" => out.deprecated = true,
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// The `@param` line describing one argument.
+fn documented(doc: &Doc, name: &str) -> Option<String> {
+    doc.params().into_iter().find(|(named, _)| named == name).map(|(_, text)| text).filter(|text| !text.is_empty())
+}
+
+/// Whether a type is one the project writes as an enum: Spring binds it from a request field by name,
+/// so an unannotated argument of one is a parameter.
+fn declares_enum(classes: &Classes<'_>, file: &FileModel, enclosing: &str, written: &Ty) -> bool {
+    let name = written.base_simple();
+    !name.is_empty()
+        && classes.at(&classes.resolve(file, enclosing, name).fqn).is_some_and(|d| d.class.kind == ClassKind::Enum)
+}
+
+/// `fun addOrUpdate(dto: D) = assetService.addOrUpdate(dto)` says no return type: the answer is on
+/// the declaration the body calls, so it is read from there, together with where it was written. One
+/// hop only — a property of the controller whose type the project writes, and the same-named function
+/// on it. A body that is not a single call, a receiver the class does not hold and a target that
+/// declares nothing leave the handler unknown rather than guessed.
+fn inferred(classes: &Classes<'_>, file: &FileModel, enclosing: &str, f: &FnDecl) -> Option<(Ty, String)> {
+    if f.ret.is_some() {
+        return None;
+    }
+    let (recv, name, arity) = call(f.body.as_deref()?)?;
+    let owner = match recv {
+        None => enclosing.to_string(),
+        Some("this") => enclosing.to_string(),
+        Some(field) => {
+            let held = classes.at(enclosing)?.class.props().find(|p| p.name == field)?.ty.clone()?;
+            classes.resolve(file, enclosing, held.base_simple()).fqn
+        }
+    };
+    let chain = classes.at(&owner).map(|d| classes.supers(&d)).unwrap_or_default();
+    chain.iter().find_map(|here| {
+        here.class
+            .fns()
+            .find(|g| g.name == name && g.params.len() == arity)
+            .and_then(|g| g.ret.clone())
+            .filter(|ret| !ret.is("void") && !ret.is("Unit"))
+            .map(|ret| (ret, here.fqn.to_string()))
+    })
+}
+
+/// The function a one-expression body calls: its receiver (`None` for a bare call), its name and how
+/// many arguments it passes. Anything beyond a single trailing call is not a shape worth reading.
+fn call(body: &str) -> Option<(Option<&str>, &str, usize)> {
+    let text = body.trim();
+    let open = text.find('(')?;
+    let callee = text[..open].trim();
+    let close = matching(text, open)?;
+    if text[close + 1..].trim() != "" {
+        return None;
+    }
+    let (recv, name) = match callee.rsplit_once('.') {
+        Some((head, tail)) => (Some(head.trim()), tail.trim()),
+        None => (None, callee),
+    };
+    if name.is_empty()
+        || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        || name.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let inside = &text[open + 1..close];
+    let arity = if inside.trim().is_empty() { 0 } else { split_args(inside) };
+    Some((recv.filter(|r| !r.is_empty() && !r.contains('.')), name, arity))
+}
+
+/// Index of the bracket closing the one at `open`.
+fn matching(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut out = None;
+    for (i, c) in text.char_indices().skip(open) {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    out = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Top-level commas in an argument list, plus one.
+fn split_args(inside: &str) -> usize {
+    let mut depth = 0usize;
+    let mut out = 1usize;
+    for c in inside.chars() {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => out += 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the handler hands back: the body a caller reads, with a transport wrapper stepped through and
+/// nothing at all when the method returns no body.
+fn returns(ret: Option<&Ty>, b: &Bindings) -> Option<Ty> {
+    let ret = ret?;
+    if ret.is("void") || ret.is("Unit") || matches!(ret.kind, TyKind::Function { .. }) {
+        return None;
+    }
+    let inner = match &ret.kind {
+        TyKind::Name { args, .. } if args.len() == 1 && b.wrapped.iter().any(|name| ret.is(name)) => {
+            Some(args[0].clone())
+        }
+        _ => None,
+    };
+    Some(inner.unwrap_or_else(|| ret.clone()))
+}
+
+/// Fills `${…}` in a folded path, keeping whatever it could not answer.
+pub(super) fn filled(cfg: &Config, module: &str, path: String, mut raw: Vec<String>) -> (String, Vec<String>) {
+    if path.contains("${") {
+        let filled = cfg.expand(module, &path);
+        raw.extend(filled.unresolved);
+        (normalize(&filled.text), raw)
+    } else {
+        (normalize(&path), raw)
+    }
+}
+
+/// The strings a mapping's `value`/`path` names, and the text behind any item that stayed a constant
+/// we could not fold.
+pub(super) fn mapped(
+    fold: &Folder<'_>,
+    file: &FileModel,
+    enclosing: &str,
+    ann: &Annotation,
+) -> Vec<(String, Vec<String>)> {
+    written(ann)
+        .into_iter()
+        .filter_map(|item| match fold.string(file, enclosing, item) {
+            // Folded, `""` included: an empty item of `{"", "/new"}` is the class path itself.
+            Some(text) => Some((text, Vec::new())),
+            None => (!item.raw().is_empty()).then(|| (String::new(), vec![item.raw()])),
+        })
+        .collect()
+}
+
+/// What a mapping paths to: `value = {…}`/`path = {…}`, or every positional argument — teams write
+/// `@GetMapping(A, A + "/by-id/{id}")` when one endpoint answers two paths.
+fn written(ann: &Annotation) -> Vec<&AnnValue> {
+    match ann.args.iter().find(|a| matches!(a.name.as_deref(), Some("value") | Some("path"))) {
+        Some(arg) => values(&arg.value),
+        None => ann.args.iter().filter(|a| a.name.is_none()).flat_map(|a| values(&a.value)).collect(),
+    }
+}
+
+/// An argument as items: `{"a", "b"}` is two, `"a"` is one.
+pub(super) fn values(value: &AnnValue) -> Vec<&AnnValue> {
+    match value {
+        AnnValue::Array(items) => items.iter().collect(),
+        single => vec![single],
+    }
 }
 
 #[cfg(test)]
