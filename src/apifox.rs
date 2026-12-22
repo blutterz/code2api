@@ -1661,7 +1661,12 @@ impl<'a> Lists<'a> {
         let mut place = from.clone();
         place.project = self.project.clone();
         let modules = self.tried_modules();
-        let asked = format!("「{module}」传到");
+        // A route of the project's own folder has no module to name; the batch label calls it 根模块
+        // and the question says the same, rather than quoting an empty pair of brackets.
+        let asked = match module.is_empty() {
+            true => "根模块传到".to_string(),
+            false => format!("「{module}」传到"),
+        };
         if modules.len() > 1 {
             let items = modules.iter().map(Named::item).collect::<Vec<_>>();
             let Some(chosen) = host::pick(&format!("{asked}哪个 Apifox 模块"), &items)? else { return Ok(None) };
