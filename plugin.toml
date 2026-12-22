@@ -1,11 +1,11 @@
 id = "blutterz.code2api"
 name = "code2api"
-version = "0.5.2"
-description = "改完接口不必把服务跑起来：code2api 把 Spring（Java/Kotlin）控制器源码直接读成 OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。"
+version = "0.6.0"
+description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "接口文档现在也读 @DateTimeFormat：pattern（含简写的单参数写法）或 iso 关键字，查询/表单入参和 DTO 字段都能据此标出 date / date-time；与 @JsonFormat 说的是同一件事时只标一次。扫描、导出、上传共用这套结果，其余没有改动。"
+change-notes = "接口文档现在也读 JAX-RS 的资源类（@Path、@GET、@Consumes 这些），和 Spring 走同一套扫描、上同一张 Endpoints 面板；面板每行都写明是谁读的（code2api · Spring / code2api · JAX-RS），用顶部的 框架 一筛就把 IDE 自己猜的那份分开。展开字段模型时 GSON 与 Fastjson 的注解和 Jackson 一样认。代码识别的设置页按官方那棵树分成两页：内置规则放框架开关、类型层数和重新扫描，自定义规则放一个文本框——写法同 .apifox-helper.properties，是插件规则文件之外再多的一层。上传另有一张导入结果表，每批一行列出接口与数据模型的新增/更新/跳过/失败，以及 Apifox 回说的错。上传中途提问被关掉时不再报失败，日志会写明停在哪一问。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
