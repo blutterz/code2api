@@ -62,14 +62,24 @@ command = "mapping"
 title = "显示上传对应关系表"
 command = "targets"
 
-# Which annotation families the scan reads, and how far the types unfold.
+# What the scan reads, split in two: the host gives a plugin's settings tree two levels and no
+# third for a 代码识别 parent, so the two halves are siblings named as the official page names them.
 [[contributes.settings.pages]]
-id = "recognize"
-title = "代码识别"
-schema = "settings.recognize.json"
+id = "builtin"
+title = "内置规则"
+schema = "settings.builtin.json"
 
 # A switch takes effect on the next scan, and the panel does not move by itself: SDK 1.25 gives a
-# plugin no way to ask the IDE to refresh its endpoints, so the page carries the rescan.
+# plugin no way to ask the IDE to refresh its endpoints, so both pages carry the rescan.
+[[contributes.settings.pages.actions]]
+title = "重新扫描接口"
+command = "scan"
+
+[[contributes.settings.pages]]
+id = "custom"
+title = "自定义规则"
+schema = "settings.custom.json"
+
 [[contributes.settings.pages.actions]]
 title = "重新扫描接口"
 command = "scan"

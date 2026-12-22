@@ -3,76 +3,59 @@
     "jaxrs": {
       "type": "boolean",
       "title": "JAX-RS / Jakarta REST（Quarkus、Jersey、RESTEasy）",
-      "group": "内置规则",
       "default": true,
       "description": "认类上的 @Path 加方法上的 @GET/@POST/@PUT/@DELETE/@HEAD/@OPTIONS/@PATCH，以及 @Produces/@Consumes 和 @PathParam/@QueryParam/@HeaderParam/@CookieParam/@FormParam/@MatrixParam/@BeanParam。@MatrixParam 写进 query（OpenAPI 没有 matrix 位置）。关掉后这类接口不再出现在扫描结果里，Spring 不受影响。"
     },
     "jackson": {
       "type": "boolean",
       "title": "Jackson（@JsonIgnore / @JsonProperty / @JsonFormat / @JsonValue）",
-      "group": "内置规则",
       "default": true,
       "description": "关掉后字段名、隐藏与日期格式只按规则文件和 @Schema 走。"
     },
     "gson": {
       "type": "boolean",
       "title": "GSON（@SerializedName / @Expose）",
-      "group": "内置规则",
       "default": true,
       "description": "某个类一旦标了 @Expose，就按 Gson 的 excludeFieldsWithoutExposeAnnotation 只写标了的字段（结果里会说明原因）；@SerializedName 的 alternate 只取第一个别名。"
     },
     "fastjson": {
       "type": "boolean",
       "title": "FASTJSON（@JSONField / @JSONType，1.x 与 2 同认）",
-      "group": "内置规则",
       "default": true,
       "description": "认 name / serialize / deserialize / format 与 @JSONType(ignores)，fastjson 与 fastjson2 的包名一起认。serialize/deserialize 写在不相干的访问器上（如 setter 上的 serialize）不产生效果。"
     },
     "swagger3": {
       "type": "boolean",
       "title": "Swagger / OpenAPI 3（@Tag @Operation @ApiResponse @Parameter @Schema @Hidden）",
-      "group": "内置规则",
       "default": true,
       "description": "关掉后这些注解里的名称、说明、hidden 标记一律不读，文档退回注释与源码；写在注释里的 @ignore 和 @Deprecated 不受影响。@ApiResponse 两代写法同名，另一项还开着就仍会读。"
     },
     "swagger2": {
       "type": "boolean",
       "title": "Swagger 2 / springfox（@Api @ApiOperation @ApiParam @ApiModel @ApiModelProperty @ApiIgnore）",
-      "group": "内置规则",
       "default": true,
       "description": "关掉后这些注解里的名称、说明、hidden 标记一律不读；被 @ApiIgnore 藏起来的接口会重新出现——这不是 bug，是「完全不读」的一致语义。"
     },
     "validation": {
       "type": "boolean",
       "title": "Bean Validation（@NotNull/@Size/@Pattern…，javax 与 jakarta 同认）",
-      "group": "内置规则",
       "default": true,
       "description": "javax.* 与 jakarta.* 的注解只按简名匹配，所以两个包一起开关。关掉后不再产出 required 与长度/取值范围约束。"
     },
     "paging": {
       "type": "boolean",
       "title": "MyBatis-Plus / PageHelper 分页结果",
-      "group": "内置规则",
       "default": true,
       "description": "IPage、Page、PageInfo 的固定字段结构。Spring Data 的 Page/Slice 跟着 Spring 走，不受这项影响。"
     },
     "max_deep": {
       "type": "integer",
       "title": "类型展开最大层数",
-      "group": "内置规则",
       "default": 10,
       "minimum": 1,
       "maximum": 64,
       "step": 1,
-      "description": "嵌套泛型与继承链展开到第几层为止，超出会在结果里注明。默认 10，与 IDEA 版 Apifox Helper 的 #max.deep 一致。规则文本写了 #max.deep=20 时以它为准，但只认根作用域——这里，以及工程根的 .apifox-helper.properties；写在某个模块自己的规则文件里的那个数不参与。"
-    },
-    "rules": {
-      "type": "string",
-      "title": "自定义规则",
-      "group": "自定义规则",
-      "default": "",
-      "multiline": true,
-      "description": "全局生效的 .apifox-helper.properties 文本：ignore.field=…、field.name=类.字段:新名、class.prefix.path=${server.servlet.context-path}、#max.deep=20，也可以用 [模块/**] 小节限定范围。按兼容方言读，所以官方那份规则文件可以直接贴进来；最多读 500 行，超出只在结果里提一条。工程里的 .code2api.properties / .apifox-helper.properties 优先于这里写的同名词。"
+      "description": "嵌套泛型与继承链展开到第几层为止，超出会在结果里注明。默认 10，与 IDEA 版 Apifox Helper 的 #max.deep 一致。自定义规则写了 #max.deep=20 时以它为准，但只认根作用域——内置规则这里，以及工程根的 .apifox-helper.properties；写在某个模块自己的规则文件里的那个数不参与。"
     }
   }
 }
