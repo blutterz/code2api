@@ -366,6 +366,10 @@ fn jackson(rules: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
                  private Long big;\n\
                  @JsonFormat(pattern = \"yyyy-MM-dd\")\n\
                  private java.time.LocalDateTime day;\n\
+                 @DateTimeFormat(pattern = \"yyyy-MM-dd\")\n\
+                 private java.time.LocalDateTime at;\n\
+                 @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)\n\
+                 private java.time.LocalDate until;\n\
                  private String secret;\n\
                  private String pass;\n\
                  @JsonIgnore\n\
@@ -415,7 +419,7 @@ fn jackson_decides_a_field_is_out_renamed_or_must_arrive() {
     let props = parts["Dto"]["properties"].as_object().unwrap();
     assert_eq!(
         props.keys().collect::<Vec<_>>(),
-        ["user_name", "age", "shown", "code", "big", "day", "pass", "note"],
+        ["user_name", "age", "shown", "code", "big", "day", "at", "until", "pass", "note"],
         "`@JsonIgnore` on the field is out, `@JsonIgnoreProperties` is out, the rest keeps the name Jackson writes"
     );
     assert_eq!(parts["Dto"]["required"], json!(["age"]), "`required = true` is the only mark the source gave");
@@ -595,6 +599,16 @@ fn a_format_turns_a_number_into_text_and_a_pattern_into_a_date() {
         parts["Dto"]["properties"]["day"],
         json!({ "type": "string", "format": "date" }),
         "a pattern with no time in it is a day"
+    );
+    assert_eq!(
+        parts["Dto"]["properties"]["at"],
+        json!({ "type": "string", "format": "date" }),
+        "`@DateTimeFormat` says the shape the same letters way"
+    );
+    assert_eq!(
+        parts["Dto"]["properties"]["until"],
+        json!({ "type": "string", "format": "date-time" }),
+        "the `iso` keyword answers for a field too"
     );
 }
 

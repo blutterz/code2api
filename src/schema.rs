@@ -127,9 +127,13 @@ impl<'a, 'b> Registry<'a, 'b> {
         let ctx = Ctx::at(&decl);
         let mut told = Declared::default();
         let mut holds = Checked::default();
+        let mut said = None;
         for a in &arg.anns {
             told.read(a);
             holds.read(a);
+            if matches!(a.simple(), "JsonFormat" | "DateTimeFormat") {
+                said = date_format(a).or(said);
+            }
         }
         let written = told
             .arrives
@@ -148,6 +152,8 @@ impl<'a, 'b> Registry<'a, 'b> {
             extra.push(("nullable", json!(true)));
         }
         if let Some(one) = told.format.clone() {
+            extra.push(("format", json!(one)));
+        } else if let Some(one) = said.filter(|_| schema.get("type").and_then(Value::as_str) == Some("string")) {
             extra.push(("format", json!(one)));
         }
         for (key, given) in [("example", told.example.clone()), ("default", told.default.or(arg.default.clone()))] {
@@ -760,8 +766,11 @@ impl Jackson {
             "JsonPropertyDescription" => self.description = a.str_arg("value").or_else(|| self.description.take()),
             "JsonFormat" => {
                 self.as_string |= constant(a, "shape").as_deref() == Some("STRING");
-                self.format = a.str_arg("pattern").as_deref().and_then(pattern_format).or(self.format);
+                self.format = date_format(a).or(self.format);
             }
+            // Spring's own binding format. A body field never runs through it, but DTOs shared with
+            // query binding carry it, and it says the same shape in the same letters.
+            "DateTimeFormat" => self.format = date_format(a).or(self.format),
             _ => {}
         }
     }
@@ -1092,6 +1101,27 @@ fn pattern_format(pattern: &str) -> Option<&'static str> {
     } else {
         "date"
     })
+}
+
+/// What a format annotation says a date is written as: the `pattern` letters, or the `iso` keyword.
+/// `@DateTimeFormat` takes a lone pattern as its value argument; one answer per annotation, and the
+/// field keeps a single format however many ways the source wrote it.
+fn date_format(a: &Annotation) -> Option<&'static str> {
+    a.str_arg("pattern")
+        .or_else(|| a.str_arg("value"))
+        .as_deref()
+        .and_then(pattern_format)
+        .or_else(|| constant(a, "iso").as_deref().and_then(iso_format))
+}
+
+/// The shapes `@DateTimeFormat(iso = …)` names: the ones a source actually writes, not the whole enum.
+fn iso_format(iso: &str) -> Option<&'static str> {
+    match iso {
+        "DATE" => Some("date"),
+        "TIME" => Some("time"),
+        "DATE_TIME" | "DATE_TIME_OFFSET" | "BASIC_DATE_TIME" => Some("date-time"),
+        _ => None,
+    }
 }
 
 /// The text of a doc comment, when it said anything.

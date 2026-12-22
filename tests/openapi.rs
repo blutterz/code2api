@@ -262,6 +262,46 @@ fn an_argument_becomes_the_parameter_the_request_sends_it_as() {
 }
 
 #[test]
+fn a_format_written_on_a_request_value_says_which_day_shape_it_is() {
+    let mut src = MemorySources::new();
+    src.add(
+        "core/src/main/java/com/shop/DayController.java",
+        "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         @RestController\n\
+         @RequestMapping(\"/day\")\n\
+         public class DayController {\n\
+             @GetMapping(\"list\")\n\
+             public String list(@RequestParam @DateTimeFormat(pattern = \"yyyy-MM-dd\") java.time.LocalDateTime from,\n\
+                                @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) java.time.LocalDate until,\n\
+                                @RequestParam @JsonFormat(pattern = \"yyyy-MM-dd\") \
+                                @DateTimeFormat(pattern = \"yyyy-MM-dd\") String twice) { return null; }\n\
+         }\n",
+    );
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let built = with_models(&routes, "shop", "", "", &Classes::new(&index), &mut cfg);
+    let params = built.doc["paths"]["/day/list"]["get"]["parameters"].as_array().unwrap();
+    let named = |want: &str| params.iter().find(|p| p["name"] == json!(want)).cloned().unwrap_or(Value::Null);
+    assert_eq!(
+        named("from")["schema"],
+        json!({ "type": "string", "format": "date" }),
+        "a pattern without a time in it is a day, even on a type the source wrote as date-time"
+    );
+    assert_eq!(
+        named("until")["schema"],
+        json!({ "type": "string", "format": "date-time" }),
+        "the iso keyword answers the shape the same as the letters do"
+    );
+    assert_eq!(
+        named("twice")["schema"],
+        json!({ "type": "string", "format": "date" }),
+        "two formats saying the same thing on one value are still said once"
+    );
+}
+
+#[test]
 fn a_part_of_a_request_makes_it_multipart() {
     let (doc, _) = uploaded();
     let upload = &doc["paths"]["/operator/upload"]["post"];
