@@ -181,7 +181,7 @@ impl Mapping {
     }
 
     /// Reads the file back. Every complaint names its line: the person who made the typo is reading it.
-    fn parse(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let mut map = Self::default();
         let mut rows: Vec<Row> = Vec::new();
         for (index, raw) in text.lines().enumerate() {
@@ -322,7 +322,8 @@ fn read_value(key: &str, raw: &str, line: &dyn Fn(&str) -> String) -> Result<Str
 /// without opening the IDE's docs.
 const HEADER: &str = concat!(
     "# code2api：这个工程的接口传到 Apifox 的哪里。上传时问过一遍就写在这里。\n",
-    "# 可以直接改，下次上传就按改后的走；删掉这个文件等于「清除全部重来」。\n",
+    "# 可以直接改，下次上传就按改后的走；删掉这个文件，这台机器若记得本仓库上次的去处（按 Git 远端认，\n",
+    "# 另一个克隆答过也算），会先沿用那份答案——彻底重来用设置页或工具菜单里的「清除全部重来」。\n",
     "# 每格写 ID 或写 Apifox 里显示的名字都行（名字下次上传去它的列表里对出 ID）；留空 = 上传时问你。\n",
     "#\n",
     "# 全工程共用：\n",
@@ -350,7 +351,7 @@ mod tests {
     #[test]
     fn reads_the_answers_a_upload_writes() {
         let map = Mapping {
-            project: Cell { value: "1024".into(), named: "双本ERP".into() },
+            project: Cell { value: "1024".into(), named: "宠物店ERP".into() },
             overwrite: "AUTO_MERGE".into(),
             moved: "MOVE".into(),
             rows: vec![Row {

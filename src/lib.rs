@@ -29,6 +29,7 @@ pub mod config;
 pub mod lang;
 pub mod mapping;
 pub mod openapi;
+pub mod remote;
 pub mod resolve;
 pub mod route;
 pub mod schema;

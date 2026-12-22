@@ -57,7 +57,9 @@ fn only_the_host_end_needs_the_ide() {
     // so reading and writing them is a host call — `apifox` is the only one above it.
     // `view.rs` is the fourth: the table is a surface of the IDE, so it renders what the file holds and
     // hands the edits back; only `lib.rs` drives it.
-    let host_end = ["apifox.rs", "lib.rs", "mapping.rs", "state.rs", "view.rs"];
+    // `remote.rs` is the fifth: the per-repository memory lives in the IDE's store and reads the Git
+    // remote, so it is a host call too — and still only `apifox` reaches it.
+    let host_end = ["apifox.rs", "lib.rs", "mapping.rs", "remote.rs", "state.rs", "view.rs"];
     let mut talking = files("")
         .into_iter()
         .filter(|(_, text)| text.contains("openidea_plugin"))

@@ -5,6 +5,7 @@
 
 use crate::mapping::{self, Cell, Mapping, Row};
 use crate::openapi::Built;
+use crate::remote;
 use crate::resolve::module_of;
 use crate::route::Route;
 use openidea_plugin::{Error, HttpRequest, HttpResponse, LogLevel, PickItem, host};
@@ -227,7 +228,7 @@ pub fn upload(
     }
     // One document per target: the data models a batch names travel with it, so a module that
     // belongs to another Apifox project never files this one's types in it either.
-    let Some((groups, unreadable)) = settings.groups(routes, &answers)? else {
+    let Some((groups, unreadable, ambiguous)) = settings.groups(routes, &answers)? else {
         return Ok("已取消上传。".to_string());
     };
     let batches: Vec<Batch> = groups
@@ -244,7 +245,7 @@ pub fn upload(
     // A type the source left vague is not a failed upload, so it is logged rather than said on
     // screen: `R<*>` says the controller never named it, and a count beside 新增 34 reads as a loss.
     told(&batches, |b| &b.built.notes, "类型没能完全展开");
-    if task.is_cancelled() || !settings.confirm(title, &batches, skipped, unreadable)? {
+    if task.is_cancelled() || !settings.confirm(title, &batches, skipped, unreadable, &ambiguous)? {
         return Ok("已取消上传。".to_string());
     }
     let total = batches.len();
@@ -536,8 +537,12 @@ fn fill(out: &mut Vec<String>, cell: &mut Cell, which: Which, lists: &mut Lists)
     if typed.is_empty() || (looks_like_id(&typed) && !cell.named.trim().is_empty()) {
         return;
     }
+    let known = lists.ambiguous.len();
     let Some((id, named)) = lists.resolve(&typed, which) else {
-        out.push(format!("{}「{typed}」在 Apifox 里还没有：上传时按新建算", title_of(which)));
+        out.push(match lists.ambiguous.len() == known {
+            true => format!("{}「{typed}」在 Apifox 里还没有：上传时按新建算", title_of(which)),
+            false => format!("{}「{typed}」在 Apifox 里有同名多个：名字留着，上传时会问你选哪个", title_of(which)),
+        });
         return;
     };
     let id = id.to_string();
@@ -598,6 +603,9 @@ struct Settings {
     /// Whether `storage` still holds answers this project has not moved into its file yet. Dropped
     /// with the first answer that is written down, so the file becomes the only memory.
     legacy: Flag<bool>,
+    /// Whether this run started from the answers this machine remembered for the same repository:
+    /// the go-ahead says so, since answers the person never typed are about to send documents.
+    prefilled: Flag<bool>,
     /// This token's projects, read once: the file may answer with a name instead of a number, and every
     /// question that reads that answer looks it up in the same list.
     listed: RefCell<Option<Vec<Project>>>,
@@ -616,6 +624,14 @@ impl Settings {
         };
         let mut map = mapping::Mapping::load(scope)?;
         let legacy = seed_legacy(&mut map, scope);
+        // A checkout with no answer file of its own may belong to a repository this machine has
+        // answered for — another clone, or a linked worktree. Those answers start the run; a file
+        // that exists (even an emptied one) is the project speaking for itself, and outranks memory.
+        let seeded = (!map.filled() && !mapping::Mapping::written(scope)).then(|| remote::remembered(scope)).flatten();
+        let prefilled = seeded.is_some();
+        if let Some(seeded) = seeded {
+            map = seeded;
+        }
         Ok(Self {
             base,
             unusable,
@@ -633,6 +649,7 @@ impl Settings {
             map: RefCell::new(map),
             unwritten: Flag::new(false),
             legacy: Flag::new(legacy),
+            prefilled: Flag::new(prefilled),
             listed: RefCell::new(None),
         })
     }
@@ -679,10 +696,13 @@ impl Settings {
     fn record<T>(&self, answer: impl FnOnce(&mut Mapping) -> T) -> T {
         let answered = answer(&mut self.map.borrow_mut());
         match self.map.borrow().store(&self.scope) {
-            Ok(()) if self.legacy.take() => {
-                forget_legacy(&self.scope);
+            Ok(()) => {
+                // The repository's memory follows the file, so the next checkout of it starts here.
+                remote::remember(&self.scope, &self.map.borrow());
+                if self.legacy.take() {
+                    forget_legacy(&self.scope);
+                }
             }
-            Ok(()) => {}
             Err(error) => {
                 if refused_permission(&error) {
                     let _ = host::open_permissions();
@@ -711,9 +731,10 @@ impl Settings {
 
     /// Routes grouped by where they go, in the order they first appear: one import per distinct
     /// target, so a project with three mapped modules files three documents rather than one mixed.
-    /// The second half of the answer says whether a target list could not be read. `Ok(None)` is a
-    /// question the user dismissed, which stops the upload.
-    fn groups(&self, routes: &[Route], answers: &Answers) -> Result<Option<(Vec<Group>, bool)>, Error> {
+    /// The second half of the answer says whether a target list could not be read, the third the
+    /// folder names that met more than one directory. `Ok(None)` is a question the user dismissed,
+    /// which stops the upload.
+    fn groups(&self, routes: &[Route], answers: &Answers) -> Result<Option<Grouping>, Error> {
         let mut lists = Lists::new(self, &answers.project);
         let mut groups: Vec<Group> = Vec::new();
         // Where a module goes is decided once per upload. Asking writes the answer into the project's
@@ -725,13 +746,30 @@ impl Settings {
             let target = match placed.get(route.module.as_str()) {
                 Some(target) => target.clone(),
                 None => {
+                    let known = lists.ambiguous.len();
                     let place = self.pinned(&route.module, answers, &mut lists);
                     // A module the project's file has a row of its own for goes where that row
                     // says, even when the row says nothing: that row is the answer 根目录, and
-                    // re-asking it would be the cost of an upload that changed nothing.
-                    let place = match self.answered(&route.module) {
+                    // re-asking it would be the cost of an upload that changed nothing. A row whose
+                    // folder name meets two folders, though, has not answered anything: the question
+                    // goes out, and the id picked rewrites the row.
+                    let unsure = lists.ambiguous.len() > known;
+                    let place = match self.answered(&route.module) && !unsure {
                         true => place,
                         false => {
+                            // The picked id can only land where the stale name sits: `pin` leaves a
+                            // written cell alone, so the ambiguous ones are opened before the ask.
+                            if unsure {
+                                let names = lists.ambiguous[known..].to_vec();
+                                self.record(|map| {
+                                    let row = map.row_mut(&route.module);
+                                    for cell in [&mut row.folder, &mut row.schema_folder] {
+                                        if names.iter().any(|name| *name == cell.value.trim()) {
+                                            *cell = Cell::default();
+                                        }
+                                    }
+                                });
+                            }
                             let asked = match lists.asked.clone() {
                                 Some(asked) => asked,
                                 None => match lists.pick(&route.module, &place, false)? {
@@ -756,7 +794,7 @@ impl Settings {
                 None => groups.push((target, vec![route.clone()])),
             }
         }
-        Ok(Some((groups, lists.partial)))
+        Ok(Some((groups, lists.partial, lists.ambiguous)))
     }
 
     /// Whether this project already answered for a module: a row naming the module itself. A row that
@@ -918,7 +956,14 @@ impl Settings {
     /// The go-ahead, saying what each batch is about to do: a run that sends six documents should
     /// say so before the first one is on its way — and say where each batch lands, since that is the
     /// part a person can check against their own Apifox project.
-    fn confirm(&self, title: &str, batches: &[Batch], skipped: usize, unreadable: bool) -> Result<bool, Error> {
+    fn confirm(
+        &self,
+        title: &str,
+        batches: &[Batch],
+        skipped: usize,
+        unreadable: bool,
+        ambiguous: &[String],
+    ) -> Result<bool, Error> {
         let Some(first) = batches.first() else {
             return Ok(false);
         };
@@ -936,8 +981,21 @@ impl Settings {
             asked.push_str(&format!("\n· {}：{} 个接口 → {where_}", batch.label, batch.routes));
         }
         asked.push_str("\n每个控制器在所选目录下各建一层。");
+        if self.prefilled.get() {
+            asked.push_str(&format!(
+                "\n去处沿用这台机器上次为同一仓库（按 Git 远端认出）记下的答案；不对就先去 {} 改掉再传。",
+                mapping::PATH
+            ));
+        }
         if unreadable {
             asked.push_str("\nApifox 的目录列表没读到：上面的目录按设置页或工程文件里写的名字算。");
+        }
+        if !ambiguous.is_empty() {
+            let named = ambiguous.iter().map(|name| format!("「{name}」")).collect::<Vec<_>>().join("、");
+            asked.push_str(&format!(
+                "\n{named}在 Apifox 的目录里有同名多个，本次改为手选；选好的 ID 会写回 {}。",
+                mapping::PATH
+            ));
         }
         let first = &first.target;
         asked.push_str(&format!(
@@ -1152,7 +1210,8 @@ impl Settings {
 
     /// One batch's import, and what Apifox answered for it.
     fn import_once(&self, doc: &Value, target: &Target) -> Result<Outcome, Error> {
-        match host::fetch(&self.import_request(doc, target)) {
+        let request = self.import_request(doc, target)?;
+        match host::fetch(&request) {
             Ok(response) => Outcome::read(&response, self, &target.place.project),
             // The network capability is optional: show where to allow it rather than a bare denial.
             Err(Error::Denied(_)) => {
@@ -1166,7 +1225,11 @@ impl Settings {
     /// The import call. `input` is the document as a JSON string, which is how the API takes one
     /// inline. Only the ids a target actually carries are sent: an empty `moduleId` means the
     /// project's default module, and naming one the user never chose would file the batch elsewhere.
-    fn import_request(&self, doc: &Value, target: &Target) -> HttpRequest {
+    ///
+    /// The body is sent through the IDE's fetch, which fills `{{secret:名称}}` with the value the
+    /// account keeps under that name. A scanned comment or example holding that text would therefore
+    /// put the secret's value into Apifox, so it is stopped here rather than sent and explained later.
+    fn import_request(&self, doc: &Value, target: &Target) -> Result<HttpRequest, Error> {
         let mut options = json!({
             "endpointOverwriteBehavior": target.decision.id(),
             "schemaOverwriteBehavior": target.schema_decision.id(),
@@ -1187,11 +1250,18 @@ impl Settings {
         send("moduleId", place.module);
         send("targetBranchId", place.branch);
         let body = json!({ "input": doc.to_string(), "options": options });
+        let said = body.to_string();
+        if said.contains("{{secret:") {
+            return Err(Error::Invalid(
+                "源码的注释、示例或默认值里写了 {{secret:…}}：这种占位符会被 IDE 换成令牌等真实值再发出，\
+                 已停止上传。请把那段文字改掉或删掉再传。"
+                    .to_string(),
+            ));
+        }
         let url = format!("{}/v1/projects/{}/import-openapi?locale=zh-CN", self.base, place.project);
-        let mut request =
-            self.signed(HttpRequest::post(&url, body.to_string()).header("Content-Type", "application/json"));
+        let mut request = self.signed(HttpRequest::post(&url, said).header("Content-Type", "application/json"));
         request.timeout_ms = Some(TIMEOUT);
-        request
+        Ok(request)
     }
 
     /// One GET against the same server, answered with Apifox's own words when it refuses.
@@ -1438,6 +1508,10 @@ struct Target {
 /// One batch of the upload: the routes that share a destination, and that destination.
 type Group = (Target, Vec<Route>);
 
+/// What a run's grouping says: the batches, whether a list could not be read, and the folder names
+/// that met more than one directory and went back to being questions.
+type Grouping = (Vec<Group>, bool, Vec<String>);
+
 impl Target {
     fn of(place: Placement, answers: &Answers) -> Self {
         Target {
@@ -1470,6 +1544,9 @@ struct Lists<'a> {
     asked: Option<Placement>,
     /// Whether a list had to be skipped because its call failed.
     partial: bool,
+    /// Names the project's file wrote that meet more than one folder of Apifox's tree: which one was
+    /// meant is a person's answer, not this code's, so the run asks and says it asked.
+    ambiguous: Vec<String>,
 }
 
 /// The quick pick's two answers that are not folders of the tree.
@@ -1487,6 +1564,7 @@ impl<'a> Lists<'a> {
             branches: None,
             asked: None,
             partial: false,
+            ambiguous: Vec::new(),
         }
     }
 
@@ -1532,36 +1610,36 @@ impl<'a> Lists<'a> {
 
     /// A settings cell that names one of the lists: by its id, or by the name the list shows beside
     /// it. An id no list carries still places the batch — a row written against another project's tree
-    /// is the user's to pin, not ours to doubt.
+    /// is the user's to pin, not ours to doubt. A name two rows share places nothing: it is recorded
+    /// as ambiguous and the run asks instead.
     fn resolve(&mut self, cell: &str, which: Which) -> Option<(u64, String)> {
         let cell = cell.trim();
         if cell.is_empty() {
             return None;
         }
-        let want = looks_like_id(cell).then(|| cell.parse::<u64>().ok()).flatten();
-        let found = match which {
-            Which::Endpoint => self
-                .tried_endpoints()
-                .into_iter()
-                .find(|folder| want.is_some_and(|id| folder.id == id) || matches(&folder.path, cell))
-                .map(|folder| (folder.id, folder.path)),
-            Which::Schema => self
-                .tried_schemas()
-                .into_iter()
-                .find(|folder| want.is_some_and(|id| folder.id == id) || matches(&folder.path, cell))
-                .map(|folder| (folder.id, folder.path)),
-            Which::Module => self
-                .tried_modules()
-                .into_iter()
-                .find(|row| want.is_some_and(|id| row.id == id) || row.name == cell)
-                .map(|row| (row.id, row.name)),
-            Which::Branch => self
-                .tried_branches()
-                .into_iter()
-                .find(|row| want.is_some_and(|id| row.id == id) || row.name == cell)
-                .map(|row| (row.id, row.name)),
+        let rows: Vec<(u64, String)> = match which {
+            Which::Endpoint => self.tried_endpoints().into_iter().map(|folder| (folder.id, folder.path)).collect(),
+            Which::Schema => self.tried_schemas().into_iter().map(|folder| (folder.id, folder.path)).collect(),
+            Which::Module => self.tried_modules().into_iter().map(|row| (row.id, row.name)).collect(),
+            Which::Branch => self.tried_branches().into_iter().map(|row| (row.id, row.name)).collect(),
         };
-        found.or(want.map(|id| (id, String::new())))
+        if let Some(id) = looks_like_id(cell).then(|| cell.parse::<u64>().ok()).flatten() {
+            return rows.into_iter().find(|(found, _)| *found == id).or(Some((id, String::new())));
+        }
+        // The two folder lists answer by tree path, as before; module and branch names are said whole.
+        let hit = |name: &str| match which {
+            Which::Endpoint | Which::Schema => matches(name, cell),
+            _ => name == cell,
+        };
+        let hits = rows.into_iter().filter(|(_, name)| hit(name)).collect::<Vec<_>>();
+        match hits.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>().len() {
+            1 => hits.into_iter().next(),
+            0 => None,
+            _ => {
+                self.ambiguous.push(cell.to_string());
+                None
+            }
+        }
     }
 
     /// Where a module goes, asked one row at a time: its 模块, its 接口目录, its 数据模型目录 and its
@@ -1970,18 +2048,18 @@ pub fn forget_answers(scope: &str) -> Result<String, Error> {
         Err(_) => true,
     };
     let legacy = forget_legacy(scope);
-    if !had && !legacy {
+    let remembered = remote::forget(scope);
+    if !had && !legacy && !remembered {
         return Ok(format!("{} 里没有记住任何去处，下次上传会照常问。", mapping::PATH));
     }
     Mapping::default().store(scope)?;
-    Ok(format!(
-        "已清空 {}{}：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。",
-        mapping::PATH,
-        match legacy {
-            true => "，连同旧版本存在插件存储里的答案",
-            false => "",
-        }
-    ))
+    let also = match (legacy, remembered) {
+        (true, true) => "，连同旧版本存在插件存储里的答案和本仓库的远端记忆",
+        (true, false) => "，连同旧版本存在插件存储里的答案",
+        (false, true) => "，连同本仓库在这台机器上的远端记忆",
+        (false, false) => "",
+    };
+    Ok(format!("已清空 {}{also}：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。", mapping::PATH,))
 }
 
 /// Whether an error says the network permission was refused. Asking for an id then would be cruel:

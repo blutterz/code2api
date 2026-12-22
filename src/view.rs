@@ -397,7 +397,7 @@ mod tests {
 
     fn table() -> Mapping {
         Mapping {
-            project: Cell { value: "1024".into(), named: "双本ERP".into() },
+            project: Cell { value: "1024".into(), named: "宠物店ERP".into() },
             overwrite: "AUTO_MERGE".into(),
             rows: vec![
                 Row {
@@ -433,7 +433,7 @@ mod tests {
         assert!(said.contains(r#""editable":true"#), "{said}");
         assert!(said.contains("后端/订单 (7001)"), "{said}");
         assert!(
-            status(&State::default(), &table()).contains("项目「双本ERP (1024)」"),
+            status(&State::default(), &table()).contains("项目「宠物店ERP (1024)」"),
             "the whole-project answer is said under the table"
         );
     }
@@ -524,7 +524,7 @@ mod tests {
         let map = table();
         let said = status(&state, &map);
         assert!(said.starts_with("2 个模块"), "{said}");
-        assert!(said.contains("项目「双本ERP (1024)」"), "{said}");
+        assert!(said.contains("项目「宠物店ERP (1024)」"), "{said}");
         assert!(said.contains("接口 智能合并"), "{said}");
         assert!(said.contains("数据模型 上传时问"), "{said}");
         assert!(said.contains("位置改变时上传时问"), "{said}");
