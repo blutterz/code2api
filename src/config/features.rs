@@ -76,15 +76,22 @@ impl Features {
             max_deep: clean_depth(prefs.max_deep),
         }
     }
+
+    /// A depth written in a rules file (`#max.deep=20`). Unreadable text leaves the page in charge,
+    /// so a typo costs the setting rather than silently unfolding one extra type.
+    pub fn depth(text: &str) -> Option<usize> {
+        text.trim().parse::<f64>().ok().and_then(whole_depth)
+    }
 }
 
 /// A depth the page can be trusted with: a whole number between 1 and 64. Anything else is
 /// the default, said no louder than a blank field.
 fn clean_depth(value: Option<f64>) -> usize {
-    match value {
-        Some(d) if d.fract() == 0.0 && (1.0..=64.0).contains(&d) => d as usize,
-        _ => DEEPEST,
-    }
+    value.and_then(whole_depth).unwrap_or(DEEPEST)
+}
+
+fn whole_depth(value: f64) -> Option<usize> {
+    (value.fract() == 0.0 && (1.0..=64.0).contains(&value)).then_some(value as usize)
 }
 
 #[cfg(test)]
@@ -107,6 +114,11 @@ mod tests {
         assert_eq!(clean_depth(Some(65.0)), DEEPEST);
         assert_eq!(clean_depth(Some(2.5)), DEEPEST);
         assert_eq!(clean_depth(None), DEEPEST);
+        assert_eq!(Features::depth("20"), Some(20));
+        assert_eq!(Features::depth(" 3 "), Some(3));
+        assert_eq!(Features::depth("0"), None);
+        assert_eq!(Features::depth("65"), None);
+        assert_eq!(Features::depth("two"), None, "a typo leaves the page in charge");
     }
 
     #[test]

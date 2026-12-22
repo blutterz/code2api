@@ -5,7 +5,7 @@
 //! a typo in one rule must not cost a team the other ninety, which is what the previous
 //! plugin did when one unreadable value made it reject the whole file.
 //!
-//! Two shapes of line are accepted, because both are in the wild:
+//! Several shapes of line are accepted, because all of them are in the wild:
 //!
 //! ```properties
 //! field.ignore=createdBy,updatedTime          # bare names, one rule per key
@@ -14,6 +14,7 @@
 //! allow.field  = force:com.x.User.secret      # beats @JsonIgnore written in the code
 //! field.name   = com.x.User.id:userId         # native `target:new value`
 //! class.prefix.path=${server.servlet.context-path}
+//! #max.deep=20                                # a setting in the Apifox Helper spelling
 //! [eairp-gateway/**]                          # scopes the lines below it
 //! ```
 
@@ -372,12 +373,13 @@ impl RuleBook {
         split_terms(&self.rules[index].raw)
     }
 
-    /// `option.<name>`: a setting the file overrides.
+    /// `option.<name>`: a setting the file overrides. The last one written wins, as everywhere
+    /// else — which is what lets a project file overrule the text typed into the settings page.
     pub fn option(&mut self, name: &str, path: &str) -> Option<String> {
         let index = self
             .rules
             .iter()
-            .position(|r| matches!(&r.key, Key::Option(k) if k == name) && in_scope(r, path) && !r.raw.is_empty())?;
+            .rposition(|r| matches!(&r.key, Key::Option(k) if k == name) && in_scope(r, path) && !r.raw.is_empty())?;
         self.mark(index);
         Some(self.rules[index].raw.clone())
     }
@@ -461,6 +463,17 @@ pub fn parse(text: &str, base: &str, native: bool) -> (Vec<Rule>, Vec<Issue>) {
     let mut scopes: Vec<String> = Vec::new();
     for (line, raw) in join_continuations(text) {
         let text = raw.trim();
+        if let Some((name, value)) = setting(text, native) {
+            rules.push(Rule {
+                key: setting_key(name),
+                terms: Vec::new(),
+                scopes: scopes.clone(),
+                raw: value.to_string(),
+                line,
+                base: base.to_string(),
+            });
+            continue;
+        }
         if text.is_empty() || text.starts_with('#') || text.starts_with('!') {
             continue;
         }
@@ -564,6 +577,32 @@ const NOTED: &[&str] = &[
     "method.request.replace",
     "method.response.replace",
 ];
+
+/// Apifox Helper writes its own settings as `#max.deep=10`, and a project that came from it keeps
+/// the lines. In a compatible file such a line is a setting; `# 说明=x` and every other `#` line
+/// stay comments, and in the native file a comment is always just a comment.
+fn setting(text: &str, native: bool) -> Option<(&str, &str)> {
+    if native {
+        return None;
+    }
+    let rest = text.strip_prefix('#')?;
+    if !rest.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let (name, value) = rest.split_once('=')?;
+    let name = name.trim_end();
+    let spelled = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    spelled.then_some((name, value.trim()))
+}
+
+/// Of the settings written that way, only the ones with a consumer are read: the rest are kept and
+/// reported, so a team sees that `#max.elements=512` carried over without doing anything yet.
+fn setting_key(name: &str) -> Key {
+    match name {
+        "max.deep" => Key::Option(name.to_string()),
+        _ => Key::Noted(name.to_string()),
+    }
+}
 
 /// The value side of a line: a filter-wrapped target, or a comma list of them.
 fn terms(key: &Key, filter: Option<&str>, value: &str, line: u32, issues: &mut Vec<Issue>) -> Vec<Term> {

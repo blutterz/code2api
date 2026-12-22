@@ -2,7 +2,9 @@
 //!
 //! Two kinds of file are read off the tree, in every module: the rules files
 //! (`.apifox-helper.properties`, `.code2api.properties`) and the Spring config (`application.yml`,
-//! `application.yaml`, `application.properties` and the `bootstrap.*` twins). Spring config is only
+//! `application.yaml`, `application.properties` and the `bootstrap.*` twins). The rules box on the
+//! settings page joins them as one more compatible file, spoken at the root scope and loaded before
+//! anything off disk, so a team's own file keeps the last word. Spring config is only
 //! needed to answer the `${…}` placeholders a rules value writes, so a small indent reader is enough
 //! — no YAML crate — and a profile-specific file is read only when `spring.profiles.active` names it,
 //! the way Spring does.
@@ -15,6 +17,10 @@ use crate::lang::issue::Issue;
 
 /// `${server.servlet.context-path}` and its Spring Boot 1.x spelling.
 const CONTEXT_PATH: &[&str] = &["server.servlet.context-path", "server.context-path"];
+
+/// How much of the settings page's rules text is read. A whole file pasted in by mistake is a
+/// mistake, and one more line than that is not worth a scan that never finishes.
+const GLOBAL_RULES_LINES: usize = 500;
 
 /// A rules value with its placeholders answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +59,7 @@ impl Config {
         Self::load_with(src, &Prefs::default())
     }
 
-    /// The same, with the settings page answered: the scan runs on its switches.
+    /// The same, with the settings page answered: the scan runs on its switches, and on its rules.
     pub fn load_with(src: &dyn Sources, prefs: &Prefs) -> Self {
         let mut me = Config { features: Features::of(prefs), ..Config::default() };
         let paths = src.paths();
@@ -71,6 +77,10 @@ impl Config {
             }
         }
 
+        // The settings page speaks first, at the root scope, so every project file loaded below
+        // overrules it the way it overrules its own neighbours.
+        me.load_global(prefs.rules());
+
         for path in &owned {
             let name = file_name(path);
             if !is_rules_file(name) {
@@ -81,6 +91,11 @@ impl Config {
             for issue in me.book.load(&text, &rules_base(path), is_native(name)) {
                 me.issues.push(Issue::new(issue.line, issue.col, issue.rule, format!("{path}: {}", issue.message)));
             }
+        }
+
+        // A rules file may out-specify the page, the way it out-specifies every other file.
+        if let Some(depth) = me.book.option("max.deep", "").and_then(|raw| Features::depth(&raw)) {
+            me.features.max_deep = depth;
         }
 
         // Files the rules ask for beyond the ones Spring itself would read.
@@ -108,6 +123,40 @@ impl Config {
             }
         }
         me
+    }
+
+    /// The rules text typed into the settings page: the same engine, read at the root scope, and
+    /// loaded before the project's own files so those win.
+    fn load_global(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let mut kept = String::new();
+        let mut lines = 0usize;
+        for line in text.lines() {
+            if lines == GLOBAL_RULES_LINES {
+                break;
+            }
+            kept.push_str(line);
+            kept.push('\n');
+            lines += 1;
+        }
+        if lines == GLOBAL_RULES_LINES {
+            self.issues.push(Issue::new(
+                0,
+                0,
+                "config.lines",
+                format!("设置页自定义规则：超过 {GLOBAL_RULES_LINES} 行，只读前 {GLOBAL_RULES_LINES} 行"),
+            ));
+        }
+        for issue in self.book.load(&kept, "", false) {
+            self.issues.push(Issue::new(
+                issue.line,
+                issue.col,
+                issue.rule,
+                format!("设置页自定义规则：{}", issue.message),
+            ));
+        }
     }
 
     fn read_config(&mut self, src: &dyn Sources, path: &str) {

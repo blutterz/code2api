@@ -1,8 +1,15 @@
 //! Rules-file tests. The `.apifox-helper.properties` failures reported against the previous
 //! plugin are pinned here: a real file must load, and a broken line must cost one line only.
+//! The rules box on the settings page goes through the same engine, so its place in the order is
+//! pinned here too.
 
 use code2api::config::ignore::{Attr, Key, Kind, RuleBook, Site, What, parse, split_terms};
+use code2api::config::{DEEPEST, Prefs};
 use code2api::lang::jvm::{AnnArg, AnnValue, Annotation};
+use code2api::resolve::{Config, MemorySources};
+
+/// The ceiling the settings box publishes: past it the scan stops reading, and says so once.
+const LIMIT: usize = 500;
 
 fn book(text: &str) -> RuleBook {
     let mut b = RuleBook::new();
@@ -287,4 +294,110 @@ fn continued_lines_join_and_keep_their_line() {
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].terms.len(), 2, "`one, two` is one rule with two targets");
     assert!(issues.iter().any(|i| i.line == 2), "the bad line reports its own line");
+}
+
+/// Apifox Helper spells its settings with a leading `#`, and a migrated project keeps the lines.
+#[test]
+fn a_hash_line_is_a_setting_only_when_it_names_one() {
+    let src = "#max.deep=20\n#dev=false\n#auto.format.url=true\n#max.elements=512\n# 说明=给同事看的\n#-\n";
+    let (rules, issues) = parse(src, "", false);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(rules.len(), 4, "a `#` line with a name and an `=` is the setting, the rest are notes");
+    assert_eq!(rules[0].key, Key::Option("max.deep".to_string()));
+    assert_eq!(rules[0].raw, "20");
+    assert_eq!(
+        rules[1..].iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
+        vec![
+            Key::Noted("dev".to_string()),
+            Key::Noted("auto.format.url".to_string()),
+            Key::Noted("max.elements".to_string())
+        ],
+        "a setting with no consumer here is still kept, so the panel can say so"
+    );
+
+    let b = book("# 说明=给同事看的\n#\n#max.deep\n# 说明=x\nignore.field=remark\n");
+    assert_eq!(b.rules().len(), 1, "a note, a bare `#`, a name without `=`: all still comments");
+}
+
+/// The strict dialect takes no setting written that way; its `#` is a comment and nothing else.
+#[test]
+fn a_native_file_keeps_its_comments() {
+    let (rules, issues) = parse("#max.deep=20\n", "", true);
+    assert!(rules.is_empty(), "{rules:?}");
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+/// `option.*` answers the line written last, which is what lets a file overrule the settings page.
+#[test]
+fn the_option_written_later_is_the_option_read() {
+    let mut b = book("option.unresolvedAs=skip-property\n");
+    assert_eq!(b.option("unresolvedAs", "any/path").as_deref(), Some("skip-property"));
+    assert_eq!(b.option("other", "any/path"), None);
+    assert!(b.load("option.unresolvedAs=ignore-property\n", "order/", false).is_empty());
+    assert_eq!(b.option("unresolvedAs", "order/src/main/java/A.java").as_deref(), Some("ignore-property"));
+}
+
+/// The rules box on the settings page is one more compatible file, read at the root scope.
+#[test]
+fn the_page_speaks_under_the_project_files() {
+    let mut src = MemorySources::new();
+    src.add("order/.apifox-helper.properties", "field.name=com.x.User.id:fromFile\nfield.ignore=remark\n");
+    let prefs = Prefs {
+        rules: Some("field.name=com.x.User.id:fromPage\nfield.ignore=traceId\nunknown.key=@Foo\n".into()),
+        ..Default::default()
+    };
+    let mut cfg = Config::load_with(&src, &prefs);
+    assert_eq!(cfg.issues.len(), 1, "{:?}", cfg.issues);
+    assert!(cfg.issues[0].message.starts_with("设置页自定义规则："), "{:?}", cfg.issues[0]);
+
+    let in_order = Site::new("order/src/main/java/A.java", "com.x.User", "id", &[]);
+    let in_user = Site::new("user/src/main/java/B.java", "com.x.User", "id", &[]);
+    assert_eq!(cfg.book.ask(Attr::FieldName, &in_order).as_deref(), Some("fromFile"), "the file gets the last word");
+    assert_eq!(
+        cfg.book.ask(Attr::FieldName, &in_user).as_deref(),
+        Some("fromPage"),
+        "the page reaches the other module"
+    );
+    assert!(
+        cfg.book.is_ignored(What::Field, &Site::new("user/src/main/java/B.java", "com.x.Req", "traceId", &[]), false),
+        "an ignore written on the page works like one written in a file"
+    );
+    assert!(
+        cfg.book.is_ignored(What::Field, &Site::new("order/src/main/java/A.java", "com.x.Order", "remark", &[]), false),
+        "and so does the project's own"
+    );
+}
+
+/// `#max.deep` is the one setting a rules file writes that the scan obeys, the page notwithstanding.
+#[test]
+fn a_file_can_out_specify_the_depth_the_page_gave() {
+    let mut src = MemorySources::new();
+    src.add(".apifox-helper.properties", "#max.deep=8\n");
+    src.add("order/.apifox-helper.properties", "#max.deep=6\n");
+    let page = Prefs { max_deep: Some(4.0), ..Default::default() };
+    let cfg = Config::load_with(&src, &page);
+    assert_eq!(cfg.features.max_deep, 8, "the root's file answers for the project, a module's does not");
+
+    let mut src = MemorySources::new();
+    src.add(".apifox-helper.properties", "#max.deep=lots\n");
+    let cfg = Config::load_with(&src, &page);
+    assert_eq!(cfg.features.max_deep, 4, "an unreadable depth leaves the page in charge");
+
+    let mut src = MemorySources::new();
+    src.add("order/.apifox-helper.properties", "#max.deep=6\n");
+    let cfg = Config::load_with(&src, &Prefs::default());
+    assert_eq!(cfg.features.max_deep, DEEPEST);
+}
+
+/// Someone who means to paste a file can paste one; the scan reads so far and says so once.
+#[test]
+fn a_pasted_file_is_read_only_so_far() {
+    let text: String = (0..(LIMIT + 40)).map(|i| format!("ignore.field=f{i}\n")).collect();
+    let src = MemorySources::new();
+    let prefs = Prefs { rules: Some(text), ..Default::default() };
+    let cfg = Config::load_with(&src, &prefs);
+    assert_eq!(cfg.book.rules().len(), LIMIT, "the lines past the limit are not loaded");
+    assert_eq!(cfg.issues.len(), 1, "{:?}", cfg.issues);
+    assert_eq!(cfg.issues[0].rule, "config.lines");
+    assert!(cfg.issues[0].message.starts_with("设置页自定义规则："), "{:?}", cfg.issues[0]);
 }

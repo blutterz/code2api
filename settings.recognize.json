@@ -64,7 +64,7 @@
       "minimum": 1,
       "maximum": 64,
       "step": 1,
-      "description": "嵌套泛型与继承链展开到第几层为止，超出会在结果里注明。默认 10，与 IDEA 版 Apifox Helper 的 #max.deep 一致；规则文件里写了 #max.deep 时以文件为准。"
+      "description": "嵌套泛型与继承链展开到第几层为止，超出会在结果里注明。默认 10，与 IDEA 版 Apifox Helper 的 #max.deep 一致。规则文本写了 #max.deep=20 时以它为准，但只认根作用域——这里，以及工程根的 .apifox-helper.properties；写在某个模块自己的规则文件里的那个数不参与。"
     },
     "rules": {
       "type": "string",
@@ -72,7 +72,7 @@
       "group": "高级",
       "default": "",
       "multiline": true,
-      "description": "全局生效的 .apifox-helper.properties 文本：ignore.field=…、field.name=类.字段:新名、class.prefix.path=${server.servlet.context-path}、#max.deep=20，也可以用 [模块/**] 小节限定范围。工程里的 .code2api.properties / .apifox-helper.properties 优先于这里写的同名词。"
+      "description": "全局生效的 .apifox-helper.properties 文本：ignore.field=…、field.name=类.字段:新名、class.prefix.path=${server.servlet.context-path}、#max.deep=20，也可以用 [模块/**] 小节限定范围。按兼容方言读，所以官方那份规则文件可以直接贴进来；最多读 500 行，超出只在结果里提一条。工程里的 .code2api.properties / .apifox-helper.properties 优先于这里写的同名词。"
     }
   }
 }
