@@ -1,6 +1,7 @@
 //! Reading a type as a model: which JSON a handler's type arrives as, and what the document has to
 //! carry beside it. The tests read one type at a time, then ask what `components/schemas` came with it.
 
+use code2api::config::Prefs;
 use code2api::lang::typeexpr::parse_type_str;
 use code2api::resolve::{Classes, Config, Index, MemorySources};
 use code2api::schema::{Ctx, Registry};
@@ -79,6 +80,23 @@ fn read_in(files: &[(&str, &str)], written: &str, at: &str) -> (Value, Value) {
     let ty = parse_type_str(written, decl.file.kotlin).expect("a type the test writes");
     let one = registry.of(&ty, &Ctx::at(&decl));
     (one, registry.parts())
+}
+
+/// The same read under the switches the 代码识别 page gives, with what the registry said beside it.
+fn read_pref(files: &[(&str, &str)], prefs: &Prefs, written: &str, at: &str) -> (Value, Value, Vec<String>) {
+    let mut src = MemorySources::new();
+    for (path, text) in files {
+        src.add(path, text);
+    }
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load_with(&src, prefs);
+    let classes = Classes::new(&index);
+    let decl = classes.at(at).expect("the type the test declares");
+    let mut registry = Registry::new(&classes, &mut cfg);
+    let ty = parse_type_str(written, decl.file.kotlin).expect("a type the test writes");
+    let one = registry.of(&ty, &Ctx::at(&decl));
+    let notes = std::mem::take(&mut registry.notes);
+    (one, registry.parts(), notes)
 }
 
 /// Several types through one registry, which is how the endpoints of one document share their models.
@@ -670,6 +688,185 @@ fn a_rule_can_put_back_what_the_source_struck_out() {
     let props = parts["Dto"]["properties"].as_object().unwrap();
     assert!(!props.contains_key("pass"), "`ignore.field` reaches the accessor-written name too");
     assert!(props.contains_key("token"), "`allow.field` outranks `@JsonIgnore`");
+}
+
+/// The two libraries Jackson is not: GSON renames with `@SerializedName` and admits with `@Expose`,
+/// Fastjson writes the name, the direction, and a date's pattern in one `@JSONField`.
+fn gsons() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "m/src/main/java/com/x/Box.java",
+            "package com.x;\n\
+             import com.google.gson.annotations.*;\n\
+             public class Box {\n\
+                 @SerializedName(\"box_name\")\n\
+                 private String name;\n\
+                 @SerializedName(value = \"\", alternate = {\"alias\", \"second\"})\n\
+                 private String other;\n\
+                 private String plain;\n\
+             }\n",
+        ),
+        (
+            "m/src/main/java/com/x/Case.java",
+            "package com.x;\n\
+             import com.google.gson.annotations.*;\n\
+             public class Case {\n\
+                 @Expose\n\
+                 private String kept;\n\
+                 @Expose(serialize = false)\n\
+                 private String inbound;\n\
+                 @Expose(deserialize = false)\n\
+                 private String outbound;\n\
+                 private String skipped;\n\
+             }\n",
+        ),
+    ]
+}
+
+fn fastjson(fastjson2: bool) -> Vec<(&'static str, &'static str)> {
+    let pkg = if fastjson2 { "com.alibaba.fastjson2.annotation.*" } else { "com.alibaba.fastjson.annotation.*" };
+    vec![
+        (
+            "m/src/main/java/com/x/Row.java",
+            format!(
+                "package com.x;\n\
+                 import {pkg};\n\
+                 @JSONType(ignores = {{\"hidden\"}})\n\
+                 public class Row {{\n\
+                     @JSONField(name = \"row_no\")\n\
+                     private String no;\n\
+                     @JSONField(serialize = false)\n\
+                     private String secret;\n\
+                     @JSONField(deserialize = false)\n\
+                     private String trace;\n\
+                     @JSONField(format = \"yyyy-MM-dd HH:mm:ss\")\n\
+                     private java.time.LocalDateTime at;\n\
+                     private String hidden;\n\
+                     private String plain;\n\
+                 }}\n"
+            )
+            .leak(),
+        ),
+        (
+            "m/src/main/java/com/x/Was.java",
+            format!(
+                "package com.x;\n\
+                 import {pkg}.JSONField;\n\
+                 public class Was {{\n\
+                     private String secret;\n\
+                     @JSONField(serialize = false)\n\
+                     public void setSecret(String secret) {{}}\n\
+                     public String getSecret() {{ return secret; }}\n\
+                     private String trace;\n\
+                     @JSONField(deserialize = false)\n\
+                     public String getTrace() {{ return trace; }}\n\
+                     public void setTrace(String trace) {{}}\n\
+                 }}\n"
+            )
+            .leak(),
+        ),
+    ]
+}
+
+#[test]
+fn gson_renames_a_field_and_takes_the_first_alternate_when_the_name_was_left_blank() {
+    let (_, parts) = read_in(&gsons(), "Box", "com.x.Box");
+    assert_eq!(
+        parts["Box"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["box_name", "alias", "plain"],
+        "an alternate list answers only in order, the way a reader meets the names"
+    );
+}
+
+#[test]
+fn expose_says_which_fields_a_class_means_and_which_direction_each_travels() {
+    let (_, parts, notes) = read_pref(&gsons(), &Prefs::default(), "Case", "com.x.Case");
+    assert_eq!(
+        parts["Case"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["kept", "inbound", "outbound"],
+        "a class written with `@Expose` at all keeps only the fields it marks"
+    );
+    assert_eq!(parts["Case"]["properties"]["inbound"]["writeOnly"], json!(true), "nothing goes out");
+    assert_eq!(parts["Case"]["properties"]["outbound"]["readOnly"], json!(true), "nothing comes in");
+    assert_eq!(notes, vec!["com.x.Case：只展开带 @Expose 的字段".to_string()], "the reader hears why a field is gone");
+}
+
+#[test]
+fn fastjson_writes_the_name_the_direction_and_the_pattern_in_one_annotation() {
+    let (_, parts) = read_in(&fastjson(false), "Row", "com.x.Row");
+    assert_eq!(
+        parts["Row"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["row_no", "secret", "trace", "at", "plain"],
+        "`@JSONType(ignores)` strikes a name out the way `@JsonIgnoreProperties` does"
+    );
+    assert_eq!(parts["Row"]["properties"]["secret"]["writeOnly"], json!(true));
+    assert_eq!(parts["Row"]["properties"]["trace"]["readOnly"], json!(true));
+    assert_eq!(parts["Row"]["properties"]["at"], json!({ "type": "string", "format": "date-time" }));
+}
+
+#[test]
+fn an_annotation_on_the_accessor_that_answers_the_other_direction_is_not_an_answer() {
+    let (_, parts) = read_in(&fastjson(false), "Was", "com.x.Was");
+    let props = parts["Was"]["properties"].as_object().unwrap();
+    assert_eq!(
+        props["secret"],
+        json!({ "type": "string" }),
+        "`serialize` is about writing out, so a setter says nothing"
+    );
+    assert_eq!(
+        props["trace"],
+        json!({ "type": "string" }),
+        "and `deserialize` about reading in, so a getter says nothing"
+    );
+}
+
+#[test]
+fn the_newer_package_is_the_same_library() {
+    let (_, parts) = read_in(&fastjson(true), "Row", "com.x.Row");
+    assert_eq!(parts["Row"]["properties"]["row_no"], json!({ "type": "string" }));
+    assert_eq!(parts["Row"]["properties"]["secret"]["writeOnly"], json!(true));
+}
+
+#[test]
+fn a_library_switched_off_leaves_the_names_the_source_writes() {
+    let (_, parts, _) = read_pref(&gsons(), &Prefs { gson: Some(false), ..Default::default() }, "Box", "com.x.Box");
+    assert_eq!(
+        parts["Box"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["name", "other", "plain"],
+        "turning GSON off also turns its include-list off, so nothing disappears unexplained"
+    );
+    let (_, parts, _) = read_pref(&gsons(), &Prefs { gson: Some(false), ..Default::default() }, "Case", "com.x.Case");
+    assert_eq!(parts["Case"]["properties"].as_object().unwrap().len(), 4);
+    let (_, parts, _) =
+        read_pref(&fastjson(false), &Prefs { fastjson: Some(false), ..Default::default() }, "Row", "com.x.Row");
+    assert_eq!(
+        parts["Row"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["no", "secret", "trace", "at", "hidden", "plain"],
+        "an ignored name comes back and a renamed one goes with the switch"
+    );
+    assert_eq!(
+        parts["Row"]["properties"]["at"],
+        json!({ "type": "string", "format": "date-time" }),
+        "the shape the type itself names"
+    );
+}
+
+#[test]
+fn turning_jackson_off_leaves_the_serializer_that_stays_on_to_speak() {
+    let off = Prefs { jackson: Some(false), ..Default::default() };
+    let (_, parts, _) = read_pref(&jackson(None), &off, "Dto", "com.x.Dto");
+    let props = parts["Dto"]["properties"].as_object().unwrap();
+    assert!(props.contains_key("token") && props.contains_key("secret"), "`@JsonIgnore` no longer answers");
+    assert!(props.contains_key("name") && !props.contains_key("user_name"));
+    assert_eq!(props["big"], json!({ "type": "integer", "format": "int64" }), "`shape = STRING` is Jackson's own");
+    assert_eq!(props["at"]["format"], json!("date"), "`@DateTimeFormat` is Spring's, not Jackson's");
+    let (one, parts, _) = read_pref(&jackson(None), &off, "Kind", "com.x.Dto");
+    assert_eq!(
+        one,
+        json!({ "$ref": "#/components/schemas/Kind" }),
+        "`@JsonValue` is unread, so the enum is its own model"
+    );
+    assert_eq!(parts["Kind"]["enum"], json!(["A", "B"]));
 }
 
 #[test]

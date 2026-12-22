@@ -52,8 +52,10 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
   分页形状（`records`/`total`/`size`/`current`/`pages`）来自 MyBatis-Plus 的真实字段；写成实现类
   `R<Page<AssetVO>>` 同样展开，不会留一个读不到源码的名字。
 - 继承链上的字段一起进模型，父类的必填约束不会被子类抹掉。
-- Jackson 决定字段：`@JsonProperty`、`@JsonIgnore`、`@JsonInclude`、`@JsonAlias`、
-  `@JsonIgnoreProperties`。
+- 序列化库决定字段名与去留：Jackson 的 `@JsonProperty`、`@JsonIgnore`、`@JsonIgnoreProperties`、
+  `@JsonValue`、`@JsonFormat(shape = STRING)`；GSON 的 `@SerializedName`、`@Expose`（类里出现
+  `@Expose` 就只展开标了的字段）；Fastjson 1 与 2 的 `@JSONField(name/serialize/deserialize/format)`、
+  `@JSONType(ignores)`。
 - 校验注解变成约束：`@NotNull` / `@NotBlank` → `required`，`@Size` / `@Min` / `@Max` /
   `@Pattern` → `maxLength`、`minimum`、`pattern` 等。
 - Swagger / OpenAPI 注解优先于源码：`@Schema`、`@Parameter(description, example, hidden)`、

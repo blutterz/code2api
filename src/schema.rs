@@ -14,7 +14,7 @@
 //! `@JsonProperty`, `@JsonFormat`, `@JsonValue`, and a class's own `@JsonIgnoreProperties`. The
 //! project's rules files decide what the annotations leave open, and outrank them where they overlap.
 
-use crate::config::{Attr, Site, What};
+use crate::config::{Attr, Features, Site, What};
 use crate::lang::FileModel;
 use crate::lang::jvm::{AnnValue, Annotation, ClassDecl, ClassKind, PropDecl};
 use crate::lang::typeexpr::{Ty, TyKind, parse_type_str};
@@ -83,6 +83,9 @@ impl<'a> Ctx<'a> {
 pub struct Registry<'a, 'b> {
     classes: &'a Classes<'b>,
     cfg: &'a mut Config,
+    /// Which serializer families the scan was told to read, carried so a field's annotations are
+    /// asked the same questions everywhere the type is expanded.
+    features: Features,
     /// Identity → the component name it was filed under.
     named: HashMap<String, String>,
     /// The names taken so far, which decides whether the short one is still free.
@@ -94,7 +97,16 @@ pub struct Registry<'a, 'b> {
 
 impl<'a, 'b> Registry<'a, 'b> {
     pub fn new(classes: &'a Classes<'b>, cfg: &'a mut Config) -> Self {
-        Self { classes, cfg, named: HashMap::new(), taken: HashSet::new(), parts: BTreeMap::new(), notes: Vec::new() }
+        let features = cfg.features.clone();
+        Self {
+            classes,
+            cfg,
+            features,
+            named: HashMap::new(),
+            taken: HashSet::new(),
+            parts: BTreeMap::new(),
+            notes: Vec::new(),
+        }
     }
 
     /// The schema for `ty` as written in `ctx`, with every model it needs already collected.
@@ -273,7 +285,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             }
         }
         if let Some(decl) = self.classes.at(&fqn)
-            && let Some(one) = written_value(decl.class)
+            && let Some(one) = written_value(decl.class, &self.features)
         {
             // A type Jackson writes as one value: `@JsonValue` says which, read where it was written.
             return self.goal(one, &Ctx::at(&decl), depth + 1);
@@ -351,7 +363,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             return Some(name);
         }
         self.parts.insert(name.clone(), json!({}));
-        let hidden = ignored_names(decl.class);
+        let hidden = ignored_names(decl.class, &self.features);
         let text = told.description.or_else(|| described(&decl.class.describe()).map(str::to_string));
         let mut body = if decl.class.kind == ClassKind::Enum {
             self.enum_body(decl, &hidden, text.as_deref())
@@ -380,7 +392,7 @@ impl<'a, 'b> Registry<'a, 'b> {
             .filter(|c| {
                 let site = Site::new(&decl.file.path, decl.fqn, &c.name, &c.anns);
                 let code = c.doc.as_ref().is_some_and(|d| d.ignored())
-                    || c.anns.iter().any(|a| a.is("JsonIgnore"))
+                    || self.features.jackson && c.anns.iter().any(|a| a.is("JsonIgnore"))
                     || hidden.iter().any(|held| held == &c.name);
                 !self.cfg.book.is_ignored(What::Field, &site, code)
             })
@@ -421,6 +433,14 @@ impl<'a, 'b> Registry<'a, 'b> {
         let mut props = Map::new();
         let mut required: Vec<String> = Vec::new();
         let chain = self.classes.supers(&decl);
+        // GSON writes an unmarked field unless the class was written with `@Expose` at all: the
+        // annotation exists to say which fields the author means, and a serializer configured to
+        // honour it drops the rest. Told once per class, since the reader cannot see the difference.
+        let only_exposed = self.features.gson
+            && chain.iter().any(|here| visible(here.class).iter().any(|p| p.anns.iter().any(|a| a.is("Expose"))));
+        if only_exposed {
+            self.note(&format!("{}：只展开带 @Expose 的字段", goal.fqn));
+        }
         for here in chain.iter().rev() {
             let mut subs: Vec<(String, Goal)> = Vec::new();
             if here.fqn == decl.fqn {
@@ -431,9 +451,11 @@ impl<'a, 'b> Registry<'a, 'b> {
                 }
             }
             let ctx = Ctx { file: here.file, enclosing: here.fqn.to_string(), subs };
-            let hidden = ignored_names(here.class);
+            let hidden = ignored_names(here.class, &self.features);
             for p in visible(here.class) {
-                let Some((name, schema, must)) = self.property(p, &ctx, *here, &hidden, depth) else { continue };
+                let Some((name, schema, must)) = self.property(p, &ctx, *here, &hidden, only_exposed, depth) else {
+                    continue;
+                };
                 // A field redeclared by a subclass keeps one entry, and the subclass decides whether
                 // a request has to carry it.
                 props.insert(name.clone(), schema);
@@ -461,9 +483,10 @@ impl<'a, 'b> Registry<'a, 'b> {
         ctx: &Ctx<'_>,
         decl: Decl<'b>,
         hidden: &[String],
+        only_exposed: bool,
         depth: usize,
     ) -> Option<(String, Value, bool)> {
-        let said = Jackson::of(p);
+        let said = Serialization::of(p, &self.features);
         let holds = Checked::of(p);
         let told = Declared::of(p);
         let site = Site::new(&decl.file.path, decl.fqn, &p.name, &p.anns);
@@ -475,7 +498,11 @@ impl<'a, 'b> Registry<'a, 'b> {
             .or_else(|| said.name.clone())
             .unwrap_or_else(|| p.name.clone());
         let site = Site::new(&decl.file.path, decl.fqn, &name, &p.anns);
-        let code = p.is_ignored() || said.drop || told.drop || hidden.iter().any(|held| held == &name);
+        let code = p.is_ignored()
+            || said.drop
+            || told.drop
+            || only_exposed && !said.exposed
+            || hidden.iter().any(|held| held == &name);
         if self.cfg.book.is_ignored(What::Field, &site, code) {
             return None;
         }
@@ -677,14 +704,30 @@ fn nullable(mut schema: Value, may_be_null: bool) -> Value {
     schema
 }
 
-/// The names a class strikes out for Jackson: `@JsonIgnoreProperties({"password"})`.
-fn ignored_names(class: &ClassDecl) -> Vec<String> {
-    class.anns.iter().filter(|a| a.is("JsonIgnoreProperties")).flat_map(|a| a.list_arg("value")).collect()
+/// The names a class strikes out for its serializer: Jackson's `@JsonIgnoreProperties({"password"})`
+/// and Fastjson's `@JSONType(ignores = {"password"})` say the same thing under different names.
+fn ignored_names(class: &ClassDecl, f: &Features) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in &class.anns {
+        if !(a.is("JsonIgnoreProperties") && f.jackson || a.is("JSONType") && f.fastjson) {
+            continue;
+        }
+        for one in a.list_arg("value").into_iter().chain(a.list_arg("ignores")) {
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+    }
+    out
 }
 
-/// A type Jackson writes as one value: the return type of its `@JsonValue` method.
-fn written_value(class: &ClassDecl) -> Option<&Ty> {
-    class.fns().find(|f| f.anns.iter().any(|a| a.is("JsonValue"))).and_then(|f| f.ret.as_ref())
+/// A type Jackson writes as one value: the return type of its `@JsonValue` method. Neither GSON nor
+/// Fastjson says it in the source; both swap the whole serializer for that, which nothing can read.
+fn written_value<'a>(class: &'a ClassDecl, f: &Features) -> Option<&'a Ty> {
+    if !f.jackson {
+        return None;
+    }
+    class.fns().find(|fun| fun.anns.iter().any(|a| a.is("JsonValue"))).and_then(|fun| fun.ret.as_ref())
 }
 
 /// Whether a name can be an OpenAPI component key: 3.0 allows letters, digits, and `.` `-` `_`.
@@ -699,9 +742,13 @@ fn as_text(p: &PropDecl) -> Ty {
     out
 }
 
-/// What the source says about one property, read where the annotation was written.
+/// What the serializer libraries say about one property, read where the annotation was written.
+/// Jackson, GSON and Fastjson each have their own words for the same four questions — what the field
+/// is called on the wire, whether it is there at all, which direction it travels, what shape a date
+/// arrives as — and a project usually carries one of them. An answer from a family the settings page
+/// switched off is not read, so a GSON project cannot be renamed by a stray `@JsonProperty`.
 #[derive(Default)]
-struct Jackson {
+struct Serialization {
     name: Option<String>,
     description: Option<String>,
     /// Absent from the JSON either way: `@JsonIgnore` on the field.
@@ -714,6 +761,8 @@ struct Jackson {
     as_string: bool,
     /// A date written to a pattern: the shape stays text, and the pattern says which of the two.
     format: Option<&'static str>,
+    /// The field carries GSON's `@Expose`, which is the whole of what that annotation means.
+    exposed: bool,
 }
 
 /// Which side of a property an annotation reached: reading it out, writing it in, or both.
@@ -724,8 +773,8 @@ enum Side {
     Both,
 }
 
-impl Jackson {
-    fn of(p: &PropDecl) -> Self {
+impl Serialization {
+    fn of(p: &PropDecl, f: &Features) -> Self {
         let mut out = Self::default();
         for a in &p.anns {
             let side = match a.target.as_deref() {
@@ -733,27 +782,27 @@ impl Jackson {
                 Some("set") => Side::Write,
                 _ => Side::Both,
             };
-            out.read(a, side);
+            out.read(a, side, f);
         }
         for a in &p.getter_anns {
-            out.read(a, Side::Read);
+            out.read(a, Side::Read, f);
         }
         for a in &p.setter_anns {
-            out.read(a, Side::Write);
+            out.read(a, Side::Write, f);
         }
         out
     }
 
-    fn read(&mut self, a: &Annotation, side: Side) {
+    fn read(&mut self, a: &Annotation, side: Side, f: &Features) {
         match a.simple() {
             // Hiding one accessor leaves the other: the field arrives, or is sent, but not both.
             // `@JsonIgnore(false)` says the opposite of the annotation's name.
-            "JsonIgnore" if a.bool_arg("value") != Some(false) => match side {
+            "JsonIgnore" if f.jackson && a.bool_arg("value") != Some(false) => match side {
                 Side::Read => self.write_only = true,
                 Side::Write => self.read_only = true,
                 Side::Both => self.drop = true,
             },
-            "JsonProperty" => {
+            "JsonProperty" if f.jackson => {
                 self.name = a.str_arg("value").or_else(|| a.str_arg("name")).or(self.name.take());
                 self.required |= a.bool_arg("required").unwrap_or(false);
                 match constant(a, "access").as_deref() {
@@ -762,11 +811,44 @@ impl Jackson {
                     _ => {}
                 }
             }
-            "JsonSetter" => self.name = self.name.take().or_else(|| a.str_arg("value")),
-            "JsonPropertyDescription" => self.description = a.str_arg("value").or_else(|| self.description.take()),
-            "JsonFormat" => {
+            "JsonSetter" if f.jackson => self.name = self.name.take().or_else(|| a.str_arg("value")),
+            "JsonPropertyDescription" if f.jackson => {
+                self.description = a.str_arg("value").or_else(|| self.description.take())
+            }
+            "JsonFormat" if f.jackson => {
                 self.as_string |= constant(a, "shape").as_deref() == Some("STRING");
                 self.format = date_format(a).or(self.format);
+            }
+            // GSON calls a field something else. `alternate` names the same value for reading, so the
+            // first of them answers when the name itself was left blank.
+            "SerializedName" if f.gson => {
+                let written = a
+                    .str_arg("value")
+                    .filter(|one| !one.is_empty())
+                    .or_else(|| a.list_arg("alternate").into_iter().next());
+                self.name = written.or(self.name.take());
+            }
+            // `@Expose` is a mark first; its two arguments narrow which direction stays open. A
+            // `serialize = false` says nothing goes out, which is what a write-only field is.
+            "Expose" if f.gson => {
+                self.exposed = true;
+                if a.bool_arg("serialize") == Some(false) && side != Side::Write {
+                    self.write_only = true;
+                }
+                if a.bool_arg("deserialize") == Some(false) && side != Side::Read {
+                    self.read_only = true;
+                }
+            }
+            // Fastjson writes the name, the direction, and a date's pattern in one annotation.
+            "JSONField" if f.fastjson => {
+                self.name = a.str_arg("name").or_else(|| a.str_arg("value")).or(self.name.take());
+                if a.bool_arg("serialize") == Some(false) && side != Side::Write {
+                    self.write_only = true;
+                }
+                if a.bool_arg("deserialize") == Some(false) && side != Side::Read {
+                    self.read_only = true;
+                }
+                self.format = a.str_arg("format").as_deref().and_then(pattern_format).or(self.format);
             }
             // Spring's own binding format. A body field never runs through it, but DTOs shared with
             // query binding carry it, and it says the same shape in the same letters.
