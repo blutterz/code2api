@@ -102,9 +102,10 @@ fn write(
     Built { doc, skipped, notes }
 }
 
-const BARE: &str = "由 code2api 从 Spring 控制器源码生成：路径与方法按源码里的写法算出，请求与返回的字段模型尚未包含。";
+const BARE: &str =
+    "由 code2api 从 Spring/JAX-RS 源码生成：路径与方法按源码里的写法算出，请求与返回的字段模型尚未包含。";
 
-const MODELLED: &str = "由 code2api 从 Spring 控制器源码生成：路径与方法按源码里的写法算出，\
+const MODELLED: &str = "由 code2api 从 Spring/JAX-RS 源码生成：路径与方法按源码里的写法算出，\
                         请求与返回的字段模型按源码里的类型展开，接口注解与注释里的说明一并写入。";
 
 /// The OpenAPI path: braces kept, a regular expression inside one dropped (`{id:\\d+}` is `{id}` to

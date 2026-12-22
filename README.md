@@ -1,6 +1,6 @@
 # code2api
 
-改完接口不必把服务跑起来、也不必手写文档：code2api 把 Spring（Java/Kotlin）控制器源码直接读成
+改完接口不必把服务跑起来、也不必手写文档：code2api 把 Spring 与 JAX-RS（Java/Kotlin）源码直接读成
 OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传 Apifox，也能只导出 openapi.json
 给任何工具。常量路径、`${...}` 占位符、模块前缀、泛型嵌套、继承链上的字段，全按源码里的写法算。
 
@@ -31,6 +31,12 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 
 - `@RestController` / `@Controller` 加 `@GetMapping`、`@PostMapping`、`@RequestMapping` 等；
   路径里的常量引用和 `${...}` 占位符按源码解析。
+- JAX-RS（Quarkus、Jersey、RESTEasy，`javax.ws.rs` 与 `jakarta.ws.rs` 都认）：类上的 `@Path`
+  加方法上的 `@GET`/`@POST`/…；`@PathParam`/`@QueryParam`/`@HeaderParam`/`@CookieParam`/
+  `@FormParam`/`@BeanParam` 按注解说的是哪一处入参写入，`@MatrixParam` 写进 query（OpenAPI 没有
+  matrix 位置），`@Context` 入参不进文档；`@Produces`/`@Consumes` 方法上的覆盖类上的，
+  `MediaType.APPLICATION_JSON` 这类 API 常量按名字认出来。类上没写 `@Path` 的方法不当接口
+  （那是子资源定位器）。和 Spring 一起出现在同一个方法上时只列一次，留 Spring 那条。
 - 模块前缀读每个模块自己的 `application*.yml|yaml|properties`、`bootstrap*`。
 - 改完**没保存也能扫、能传**：读的是编辑器里的当前内容。只有从没存过盘的新文件不在其列——先保存一次。
 - 结果进 IDE 的 Endpoints 面板，按 `plugin.toml` 里声明的文件变更重扫。
@@ -132,7 +138,7 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 
 ## 还不做
 
-- WebFlux、Feign、JAX-RS，编辑器行内 gutter 标记。
+- WebFlux、Feign，编辑器行内 gutter 标记。
 - Endpoints 面板实时跟着未保存的编辑器走：面板按保存触发的重扫更新（上传和扫描命令读的是
   编辑器当前内容，不受此限）。
 - 直接发 HTTP 调试。

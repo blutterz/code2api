@@ -6,7 +6,7 @@
 //! `@RequestMapping`, and the method's own mapping. Each is folded against the project first, so
 //! `@GetMapping(UserApi.LIST)` is the path the server answers rather than the name source wrote.
 
-use super::{Bindings, Route, Source, Told, filled, join, mapped, normalize, overlap, signature, values};
+use super::{Bindings, Route, Source, Told, filled, join, mapped, named_module, overlap, prefix, signature, values};
 use crate::config::{Site, What};
 use crate::lang::FileModel;
 use crate::lang::jvm::{Annotation, ClassDecl, ClassKind, FnDecl};
@@ -96,22 +96,6 @@ struct Scope {
     told: Told,
     /// Which import target the controller's endpoints belong to: its `@module`, else its source module.
     module: String,
-}
-
-/// The module a controller says it belongs to: `@module 归属项目` in its class doc, which is how a
-/// team groups endpoints by product rather than by the directory they were written in.
-fn named_module(class: &ClassDecl) -> Option<String> {
-    class
-        .doc
-        .as_ref()
-        .and_then(|doc| doc.tag("module"))
-        .map(str::trim)
-        // Written both ways in the wild: `@module 名字` and `@module [名字]`.
-        .map(|name| name.strip_suffix(']').unwrap_or(name))
-        .map(|name| name.strip_prefix('[').unwrap_or(name))
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
 }
 
 /// One handler: its mapping annotations crossed with the paths its class carries.
@@ -242,8 +226,10 @@ const BINDINGS: &[(&str, Source)] = &[
     ("ParameterObject", Source::Model),
 ];
 
-/// Spring's own spellings of the questions every handler is asked.
-const SPRING: Bindings<'static> = Bindings { sources: BINDINGS, injected: INJECTED, wrapped: WRAPPED };
+/// Spring's own spellings of the questions every handler is asked. An argument no annotation names is
+/// read off its type, and nothing but a type marks what the container hands over.
+const SPRING: Bindings<'static> =
+    Bindings { sources: BINDINGS, supplied: None, injected: INJECTED, bare: None, wrapped: WRAPPED };
 
 /// A mapping's `params`/`headers`/`consumes`/`produces` list, with `${…}` answered from the module.
 fn conditions(cfg: &mut Config, module: &str, ann: &Annotation, name: &str) -> Vec<String> {
@@ -253,11 +239,6 @@ fn conditions(cfg: &mut Config, module: &str, ann: &Annotation, name: &str) -> V
 /// Class path and method path — minus a prefix the method repeats when the project asks for it.
 fn route_path(base: &str, path: &str, dedupe: bool) -> String {
     if dedupe { overlap(base, path) } else { join(base, path) }
-}
-
-/// The module prefix `class.prefix.path` names, already expanded against `application.yml`.
-fn prefix(cfg: &mut Config, path: &str) -> Option<(String, Vec<String>)> {
-    cfg.prefix_path(path).filter(|p| !p.text.is_empty()).map(|p| (normalize(&p.text), p.unresolved))
 }
 
 /// The verbs a mapping answers: one for `@GetMapping`, however many `method = {…}` names for

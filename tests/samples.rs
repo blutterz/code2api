@@ -39,6 +39,8 @@ fn the_sample_project_serves_the_routes_its_files_say() {
             // The gateway prefix from .apifox-helper.properties, answered from application.yml.
             "DELETE /demo/api/v1/users/{id}",
             "DELETE /demo/shop/v1/orders/{id}",
+            // A JAX-RS resource beside the Spring controllers: the verb is its own annotation.
+            "GET /demo/api/v1/coupons/{id}",
             "GET /demo/api/v1/products/search",
             "GET /demo/api/v1/products/{id}",
             "GET /demo/api/v1/users",
@@ -48,6 +50,7 @@ fn the_sample_project_serves_the_routes_its_files_say() {
             // A custom annotation that carries @RequestMapping(method = GET) answers GET.
             "GET /demo/shop/v1/orders/page",
             "GET /demo/shop/v1/orders/search",
+            "POST /demo/api/v1/coupons",
             "POST /demo/api/v1/users",
             "POST /demo/api/v1/users/create",
             "POST /demo/shop/v1/orders/list",

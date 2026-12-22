@@ -5,6 +5,7 @@
 //! annotations are read — live here so Spring, JAX-RS and Feign cannot drift apart in what
 //! `/user/{id}` means, or in what `@Operation(summary)` is worth.
 
+pub mod jaxrs;
 pub mod spring;
 
 use crate::config::{Site, What};
@@ -77,7 +78,7 @@ pub struct Param {
 /// One HTTP endpoint, as written in the source that declares it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
-    /// Which framework declared it: `Spring`, later `JaxRs`, `Feign`.
+    /// Which framework declared it: `Spring`, `JAX-RS`, later `Feign`.
     pub framework: &'static str,
     /// Project-relative file the handler is declared in.
     pub file: String,
@@ -145,6 +146,9 @@ pub fn scan(index: &Index, cfg: &mut Config) -> Vec<Route> {
             continue;
         };
         out.extend(spring::routes(&classes, cfg, t, file, class));
+        if cfg.features.jaxrs {
+            out.extend(jaxrs::routes(&classes, cfg, t, file, class));
+        }
     }
     let mut out = declared_once(out, index);
     out.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)).then(a.path.cmp(&b.path)));
@@ -153,13 +157,18 @@ pub fn scan(index: &Index, cfg: &mut Config) -> Vec<Route> {
 
 /// A mapped interface and the class implementing it describe one endpoint, not two: the class is
 /// what serves it, so its declaration wins and the interface's copy goes. Two unrelated classes on
-/// the same route is a real conflict, so both stay.
+/// the same route is a real conflict, so both stay. A class two frameworks both read is one endpoint
+/// too, and Spring is the one asked first — a controller carrying `@Path` beside its mappings is
+/// documented in both dialects, not served twice.
 fn declared_once(routes: Vec<Route>, index: &Index) -> Vec<Route> {
     let mut keep: Vec<Route> = Vec::with_capacity(routes.len());
     for route in routes {
-        let same = keep.iter_mut().find(|k| {
-            k.class != route.class && k.function == route.function && k.method == route.method && k.path == route.path
-        });
+        if route.framework != "Spring" && keep.iter().any(|k| same_handler(k, &route) && k.class == route.class) {
+            continue;
+        }
+        let same = keep
+            .iter_mut()
+            .find(|k| k.framework == route.framework && k.class != route.class && same_handler(k, &route));
         let Some(existing) = same else {
             keep.push(route);
             continue;
@@ -174,6 +183,12 @@ fn declared_once(routes: Vec<Route>, index: &Index) -> Vec<Route> {
         }
     }
     keep
+}
+
+/// Whether two routes are the same endpoint: the handler a project's own words give it, at the path
+/// and verb it answers.
+fn same_handler(a: &Route, b: &Route) -> bool {
+    a.function == b.function && a.method == b.method && a.path == b.path
 }
 
 /// Whether a class is the one that answers HTTP: a plain type, not an interface a class implements.
@@ -237,8 +252,13 @@ pub fn overlap(base: &str, path: &str) -> String {
 pub(super) struct Bindings<'a> {
     /// Annotation simple name, and the request part it reads.
     pub sources: &'a [(&'a str, Source)],
+    /// Annotation that says the container hands the value over whatever its type: JAX-RS's `@Context`.
+    pub supplied: Option<&'a str>,
     /// Argument types the handler is handed rather than the request carries: not part of the contract.
     pub injected: &'a [&'a str],
+    /// An argument no annotation names: the whole body for JAX-RS. `None` asks the argument's own
+    /// type, which is what Spring does.
+    pub bare: Option<Source>,
     /// Return types that carry a body rather than being one.
     pub wrapped: &'a [&'a str],
 }
@@ -413,7 +433,7 @@ fn param(
     doc: Option<&Doc>,
 ) -> Option<Param> {
     let written = arg.ty.as_ref()?;
-    if b.injected.iter().any(|name| written.is(name)) {
+    if b.supplied.is_some_and(|ann| arg.has_ann(ann)) || b.injected.iter().any(|name| written.is(name)) {
         return None;
     }
     let binding = b.sources.iter().find(|(name, _)| arg.has_ann(name));
@@ -424,12 +444,10 @@ fn param(
     }
     let source = match binding {
         Some((_, source)) => *source,
-        // No annotation to ask: a value is one request field, an upload is a part, and anything else
-        // is an object Spring builds out of the request — a model, not a parameter.
-        None if scalar(written.base_simple()) => Source::Query,
-        None if written.is("MultipartFile") => Source::Form,
-        None if declares_enum(classes, file, ty, written) => Source::Query,
-        None => Source::Model,
+        None => match b.bare {
+            Some(source) => source,
+            None => guess(classes, file, ty, written),
+        },
     };
     // The request's name: the annotation says it when the source spells one, as `@RequestParam("sortBy")`
     // and Kotlin's `@RequestParam("sortBy") sortBy: String` both do.
@@ -460,6 +478,21 @@ fn param(
         deprecated: told.deprecated,
         example: told.example,
     })
+}
+
+/// What an argument the framework does not name holds, read off its own type: a plain value is one
+/// request field, an upload is a part, an enum is bound from a field by name, and anything else is an
+/// object the framework builds out of the request — a model, not a parameter.
+fn guess(classes: &Classes<'_>, file: &FileModel, ty: &str, written: &Ty) -> Source {
+    if scalar(written.base_simple()) {
+        Source::Query
+    } else if written.is("MultipartFile") {
+        Source::Form
+    } else if declares_enum(classes, file, ty, written) {
+        Source::Query
+    } else {
+        Source::Model
+    }
 }
 
 /// What the API annotations say about one argument, beside what binds it: `@Parameter` and its 2.0
@@ -620,6 +653,27 @@ fn returns(ret: Option<&Ty>, b: &Bindings) -> Option<Ty> {
         _ => None,
     };
     Some(inner.unwrap_or_else(|| ret.clone()))
+}
+
+/// The module prefix `class.prefix.path` names, already expanded against `application.yml`.
+pub(super) fn prefix(cfg: &mut Config, path: &str) -> Option<(String, Vec<String>)> {
+    cfg.prefix_path(path).filter(|p| !p.text.is_empty()).map(|p| (normalize(&p.text), p.unresolved))
+}
+
+/// The module a class says it belongs to: `@module 归属项目` in its doc comment, which is how a team
+/// groups endpoints by product rather than by the directory they were written in.
+pub(super) fn named_module(class: &ClassDecl) -> Option<String> {
+    class
+        .doc
+        .as_ref()
+        .and_then(|doc| doc.tag("module"))
+        .map(str::trim)
+        // Written both ways in the wild: `@module 名字` and `@module [名字]`.
+        .map(|name| name.strip_suffix(']').unwrap_or(name))
+        .map(|name| name.strip_prefix('[').unwrap_or(name))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 /// Fills `${…}` in a folded path, keeping whatever it could not answer.
