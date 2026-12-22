@@ -34,18 +34,6 @@ description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在�
 [contributes.settings]
 title = "Code2Api"
 
-# Which annotation families the scan reads. First, because recognition is why the plugin is installed.
-[[contributes.settings.pages]]
-id = "recognize"
-title = "代码识别"
-schema = "settings.recognize.json"
-
-# A switch takes effect on the next scan, and the panel does not move by itself: SDK 1.25 gives a
-# plugin no way to ask the IDE to refresh its endpoints, so the page carries the rescan.
-[[contributes.settings.pages.actions]]
-title = "重新扫描接口"
-command = "scan"
-
 [[contributes.settings.pages]]
 id = "upload"
 title = "上传到 Apifox"
@@ -73,6 +61,18 @@ command = "mapping"
 [[contributes.settings.pages.actions]]
 title = "显示上传对应关系表"
 command = "targets"
+
+# Which annotation families the scan reads, and how far the types unfold.
+[[contributes.settings.pages]]
+id = "recognize"
+title = "代码识别"
+schema = "settings.recognize.json"
+
+# A switch takes effect on the next scan, and the panel does not move by itself: SDK 1.25 gives a
+# plugin no way to ask the IDE to refresh its endpoints, so the page carries the rescan.
+[[contributes.settings.pages.actions]]
+title = "重新扫描接口"
+command = "scan"
 
 [[contributes.commands]]
 id = "scan"
