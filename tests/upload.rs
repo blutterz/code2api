@@ -3,7 +3,7 @@
 //! where the host puts it — the plugin builds the header with the literal placeholder and never reads
 //! the secret.
 
-use code2api::apifox::{check, choose_project, edit_row, flat, forget_answers, named, open_mapping, upload};
+use code2api::apifox::{Outcome, check, choose_project, edit_row, flat, forget_answers, named, open_mapping, upload};
 use code2api::mapping::{Cell, Mapping, PATH};
 use code2api::openapi::{Built, document};
 use code2api::route::Route;
@@ -31,13 +31,27 @@ fn send(routes: &[Route], title: &str) -> Result<String, Error> {
 }
 
 fn send_at(scope: &str, routes: &[Route], title: &str) -> Result<String, Error> {
-    upload(scope, routes, title, &mut |list, under, models| {
-        let (mut doc, skipped) = document(list, title, under);
-        // The models' own folder is written by `openapi`; here it is only said back, so a test can
-        // see which answer the upload handed to the document builder.
-        doc["info"]["x-test-models-under"] = json!(models);
-        Built { doc, skipped, notes: Vec::new() }
-    })
+    rows_at(scope, routes, title).0
+}
+
+/// The same run as the line it ends with and the batches it reported on the way: the rows are what the
+/// table keeps after [`code2api::apifox::Outcome::line`] has flattened the counts into one sentence.
+fn rows_at(scope: &str, routes: &[Route], title: &str) -> (Result<String, Error>, Vec<(String, Outcome)>) {
+    let mut rows: Vec<(String, Outcome)> = Vec::new();
+    let line = upload(
+        scope,
+        routes,
+        title,
+        &mut |list, under, models| {
+            let (mut doc, skipped) = document(list, title, under);
+            // The models' own folder is written by `openapi`; here it is only said back, so a test can
+            // see which answer the upload handed to the document builder.
+            doc["info"]["x-test-models-under"] = json!(models);
+            Built { doc, skipped, notes: Vec::new() }
+        },
+        &mut |label, outcome| rows.push((label.to_string(), outcome.clone())),
+    );
+    (line, rows)
 }
 
 fn route(path: &str, method: &str) -> Route {
@@ -162,6 +176,18 @@ fn granted(prompts: &[Option<&[&str]>], settings: &[(&str, &str)], capabilities:
 fn counters(created: u32, updated: u32, ignored: u32, failed: u32, errors: Value) -> HttpResponse {
     let body = json!({ "data": { "counters": {
         "endpointCreated": created, "endpointUpdated": updated, "endpointIgnored": ignored, "endpointFailed": failed,
+    }, "errors": errors } });
+    HttpResponse { status: 200, headers: vec![], body: body.to_string().into_bytes() }
+}
+
+/// An import answer that counts the data models too: [`counters`] leaves them at zero, and a table that
+/// shows the two kinds apart needs an answer where they differ.
+fn tallied(endpoints: [u32; 4], models: [u32; 4], errors: Value) -> HttpResponse {
+    let body = json!({ "data": { "counters": {
+        "endpointCreated": endpoints[0], "endpointUpdated": endpoints[1],
+        "endpointIgnored": endpoints[2], "endpointFailed": endpoints[3],
+        "schemaCreated": models[0], "schemaUpdated": models[1],
+        "schemaIgnored": models[2], "schemaFailed": models[3],
     }, "errors": errors } });
     HttpResponse { status: 200, headers: vec![], body: body.to_string().into_bytes() }
 }
@@ -539,6 +565,87 @@ fn a_mapped_module_is_uploaded_where_its_row_says() {
     // The summary says which part went where, and names the project it only knows by its id.
     assert!(line.contains("core → 「宠物店ERP」(1024)，目录「后端」：接口 新增 1、更新 0、跳过 0"), "said: {line}");
     assert!(line.contains("api → 2048，目录「接口」：接口 新增 1、更新 0、跳过 0"), "said: {line}");
+}
+
+/// Two modules with two rows: the answer file that makes one upload run twice.
+const TWO_ROWS: &str = "[[module]]\nmodule = \"core\"\nproject = \"1024\"\nfolder = \"后端\"\n\
+                        schema-folder = \"501\"\n\n[[module]]\nmodule = \"api\"\nproject = \"2048\"\nfolder = \"接口\"\n";
+
+/// The two halves of that run, so a batch is told from the other by the project its URL names.
+fn two_routes() -> Vec<Route> {
+    vec![route("/basic/operator/pageList", "POST"), in_module("/basic/order/list", "GET", "api", "Order")]
+}
+
+/// Each batch is handed to the table as it answers, in the order it was sent, with the counts the
+/// balloon adds into one sentence. The models are counted apart: a run that filed every interface and
+/// lost one type is not the flat 新增 3 the summary reads as — and the rows are worth keeping even
+/// though the run ends by complaining.
+#[test]
+fn each_batch_is_reported_as_it_answers() {
+    let mock = answered(&ASKS);
+    wrote(&mock, TWO_ROWS);
+    let first = tallied([2, 1, 0, 0], [3, 0, 0, 1], json!([{"message": "模型 X 导入失败"}]));
+    let second = tallied([0, 0, 3, 0], [0, 2, 0, 0], json!([]));
+    mock.on_fetch(move |request| {
+        if request.url.ends_with("/api/v1/user-projects") {
+            return Ok(projects_response());
+        }
+        Ok(match request.url.contains("projects/2048") {
+            true => second.clone(),
+            false => first.clone(),
+        })
+    });
+    let (line, rows) = rows_at(SCOPE, &two_routes(), "shop");
+    let error = line.unwrap_err().to_string();
+    assert!(error.starts_with("部分接口没有导入成功"), "said: {error}");
+
+    assert_eq!(
+        rows.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        ["core → 「宠物店ERP」(1024)，目录「后端」", "api → 2048，目录「接口」"],
+        "the rows carry the same names the summary uses"
+    );
+    let (core, api) = (&rows[0].1, &rows[1].1);
+    assert_eq!((core.created, core.updated, core.ignored, core.failed), (2, 1, 0, 0));
+    assert_eq!((core.models_created, core.models_failed), (3, 1), "数据模型 travels apart from 接口");
+    assert_eq!(core.errors, ["模型 X 导入失败"], "and its errors are the batch's own");
+    assert_eq!((api.created, api.updated, api.ignored), (0, 0, 3), "a batch that changed nothing says 跳过");
+    assert_eq!(api.models_updated, 2);
+    assert!(api.errors.is_empty() && api.models_failed == 0, "the other batch says nothing about this one");
+}
+
+/// A batch that never answered is a row of its own: the ones before it landed, and what stopped this
+/// one is written down rather than left in the error the balloon flashes once.
+#[test]
+fn a_batch_that_never_answers_is_reported_with_the_reason() {
+    let mock = answered(&ASKS);
+    wrote(&mock, TWO_ROWS);
+    let refused = HttpResponse {
+        status: 403,
+        headers: vec![],
+        body: r#"{"errorMessage":"No project maintainer privilege"}"#.as_bytes().to_vec(),
+    };
+    mock.on_fetch(move |request| {
+        if request.url.ends_with("/api/v1/user-projects") {
+            return Ok(projects_response());
+        }
+        Ok(match request.url.contains("projects/2048") {
+            true => refused.clone(),
+            false => tallied([2, 1, 0, 0], [0, 0, 0, 0], json!([])),
+        })
+    });
+    let (line, rows) = rows_at(SCOPE, &two_routes(), "shop");
+    let error = line.unwrap_err().to_string();
+    assert!(error.contains("前面 1 批已导入"), "said: {error}");
+
+    assert_eq!(rows.len(), 2, "the batch that landed and the one that did not");
+    assert_eq!(rows[1].0, "api → 2048，目录「接口」", "named as its successful twin is");
+    assert_eq!(rows[0].1.created, 2, "the first batch keeps its own counts");
+    assert_eq!((rows[1].1.created, rows[1].1.updated, rows[1].1.ignored), (0, 0, 0), "nothing was filed");
+    assert_eq!(rows[1].1.failed, 0, "no interface failed: the request never reached Apifox");
+    assert_eq!(rows[1].1.errors.len(), 1, "one reason, said once");
+    let said = &rows[1].1.errors[0];
+    assert!(said.starts_with("这批没有导入成功"), "said: {said}");
+    assert!(said.contains("No project maintainer privilege"), "and the answer it refused with: {said}");
 }
 
 /// A row speaks for the modules under it, so one block covers a whole subtree — and a row switched
@@ -1278,10 +1385,16 @@ fn a_path_with_an_unresolved_placeholder_is_left_out_and_said_so() {
 fn a_type_that_stayed_unexpanded_is_logged_and_said_nowhere_on_screen() {
     let mock = answered(&ASKS);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
-    let line = upload(SCOPE, &routes(), "shop", &mut |list, under, _models| {
-        let (doc, skipped) = document(list, "shop", under);
-        Built { doc, skipped, notes: vec!["com.shop.Page：项目里没有这个类型".to_string()] }
-    })
+    let line = upload(
+        SCOPE,
+        &routes(),
+        "shop",
+        &mut |list, under, _models| {
+            let (doc, skipped) = document(list, "shop", under);
+            Built { doc, skipped, notes: vec!["com.shop.Page：项目里没有这个类型".to_string()] }
+        },
+        &mut |_, _| {},
+    )
     .unwrap();
     assert_eq!(line, "接口 新增 1、更新 0、跳过 0", "a vague source type is not a failed upload");
     let logged = mock.logs().into_iter().map(|(_, said)| said).collect::<Vec<_>>();

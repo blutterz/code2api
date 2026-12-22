@@ -15,6 +15,8 @@
 //! an upload asked once stays readable, editable and clearable instead of locked in a store.
 //! `view` is that file as a table: one row per code module, showing the words Apifox displays with the
 //! ids the file keeps, and writing an edit back after answering a typed name with its id.
+//! `results` is the other table: one row per uploaded batch, holding the counters the answer carried
+//! and the error it said, which the summary line flattens and drops.
 //! `state` is the host end of it: the same scan read through the IDE's file APIs, and the rows the
 //! Endpoints panel shows.
 //!
@@ -34,6 +36,7 @@ pub mod mapping;
 pub mod openapi;
 pub mod remote;
 pub mod resolve;
+pub mod results;
 pub mod route;
 pub mod schema;
 mod state;
@@ -46,11 +49,13 @@ use openidea_plugin::{Error, Invocation, NotificationLevel, Plugin, host, regist
 use state::{Host, Report};
 
 /// The plugin: the two host surfaces, over one scan. It caches nothing — the host keeps the route
-/// list until a file the manifest names changes, so a copy here could only go stale. Only the table's
-/// own view state (sort, selection, the last thing it said) is carried between renders.
+/// list until a file the manifest names changes, so a copy here could only go stale. Only the tables'
+/// own view state (sort, selection, the last thing it said, the last upload's rows) is carried between
+/// renders.
 #[derive(Default)]
 pub struct Code2Api {
     targets: view::State,
+    results: results::State,
 }
 
 impl Code2Api {
@@ -89,9 +94,21 @@ impl Plugin for Code2Api {
                 let scope = host.scope().to_string();
                 // The document is built inside the upload, after the settings' folder is known, from
                 // the project this scan already parsed.
-                apifox::upload(&scope, &routes, &name, &mut |list, under, models| {
-                    report.document(list, &name, under, models)
-                })?
+                let mut rows: Vec<results::Entry> = Vec::new();
+                let line = apifox::upload(
+                    &scope,
+                    &routes,
+                    &name,
+                    &mut |list, under, models| report.document(list, &name, under, models),
+                    &mut |label, outcome| {
+                        rows.push(results::Entry { label: label.to_string(), outcome: outcome.clone() })
+                    },
+                );
+                // The batches that answered are worth reading even when the next one did not, so the
+                // rows land before the complaint goes out.
+                self.results.keep(rows);
+                host::refresh_view(results::ID);
+                line?
             }
             "export" => {
                 let (host, mut report) = Self::report(ctx)?;
@@ -115,6 +132,10 @@ impl Plugin for Code2Api {
                 host::reveal_view(view::ID)?;
                 format!("表格就是 {}：双击一格直接改，填名字会去 Apifox 的列表里对出 ID。", mapping::PATH)
             }
+            "results" => {
+                host::reveal_view(results::ID)?;
+                "每批一行：接口与数据模型的计数，和 Apifox 说回的错。跑一次上传就填上。".to_string()
+            }
             other => return Err(Error::Invalid(format!("code2api: unknown command {other}"))),
         }; // The host shows a command's message nowhere, so the answer goes out as a notification.
         host::notify(NotificationLevel::Info, "code2api", &line);
@@ -122,11 +143,16 @@ impl Plugin for Code2Api {
     }
 }
 
-/// The table over `.openidea/code2api.toml`: it shows the file, and every edit goes back into it.
-/// A cell typed as a name is answered with the id Apifox gives it before the file is written, so the
-/// row lands as `名称 (ID)` and the next upload reads a number it does not have to look up again.
+/// The two tables the plugin shows: the answers over `.openidea/code2api.toml`, and the last upload's
+/// counters. The first is read from the file and written back into it — a cell typed as a name is
+/// answered with the id Apifox gives it, so the row lands as `名称 (ID)` and the next upload reads a
+/// number it does not have to look up again. The second only shows what the answer said.
 impl Views for Code2Api {
     fn render(&mut self, view: &str, _viewport: Option<Viewport>, ctx: &Invocation) -> Result<View, Error> {
+        // The result table reads nothing: its rows came out of the upload that filled it.
+        if view == results::ID {
+            return Ok(results::render(&self.results));
+        }
         if view != view::ID {
             return Err(Error::NotFound(view.to_string()));
         }
@@ -141,6 +167,14 @@ impl Views for Code2Api {
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        // An order click is the only thing the result table takes: it edits nothing, and the rows are
+        // what Apifox answered.
+        if view == results::ID {
+            if results::edit(&mut self.results, event) {
+                host::refresh_view(results::ID);
+            }
+            return Ok(());
+        }
         if view != view::ID {
             return Err(Error::NotFound(view.to_string()));
         }

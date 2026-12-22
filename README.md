@@ -15,6 +15,7 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
   `docs/screenshots/custom-settings.png`
 - 上传时的问答（右键包 › code2api › 上传接口文档到 Apifox）：`docs/screenshots/upload-questions.png`
 - Apifox 对应关系表（底部面板，直接改表就是改文件）：`docs/screenshots/targets-table.png`
+- 导入结果表（同一面板的另一个页签，每批一行）：`docs/screenshots/results-table.png`
 - 导出 OpenAPI 文档的结果：`docs/screenshots/export-openapi.png`
 
 ## 解决的是哪几件麻烦事
@@ -126,6 +127,10 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
   不接受任何设置覆盖。
 - 结果按接口、数据模型分开报数，新建的目录也按**接口目录 / 数据模型目录**分开说；有失败就不说成功，
   失败的批次和已导入的份数都写出来。
+- **导入结果表**：底部面板 **Apifox 对应关系** 旁边的另一个页签，每批一行——批次名、接口四项计数、
+  数据模型的四格、目录、以及 Apifox 说回的错。摘要那一行会把几批拍平成一句总话，表是它留下来的一半：
+  哪一批只更新了三个接口、哪个模型没导进去，气球消失后还能查。只读，不写文件；行是最近一次上传的，
+  下次上传换掉。没上传过时它是空的，命令 `code2api: 显示导入结果表`（工具菜单里也有）打开它。
 
 **设置面板**（设置 › 插件 › Code2Api，三页：上传到 Apifox、内置规则、自定义规则）
 

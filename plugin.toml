@@ -10,7 +10,7 @@ icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
 wasm = "dist/plugin.wasm"
-activation = ["on-command:*", "on-view:targets", "on-file:**/*.java", "on-file:**/*.kt"]
+activation = ["on-command:*", "on-view:targets", "on-view:results", "on-file:**/*.java", "on-file:**/*.kt"]
 
 [capabilities]
 required = ["project.read"]
@@ -126,16 +126,35 @@ id = "targets"
 title = "code2api: 显示上传对应关系表"
 category = "code2api"
 
+[[contributes.commands]]
+id = "results"
+title = "code2api: 显示导入结果表"
+category = "code2api"
+
 # The table over the project's answer file: the same rows, edited in place instead of in the file.
+# One group with 导入结果 below: the two tables share the bottom window, and the first declaration
+# names and icons it.
 [[contributes.views]]
 id = "targets"
 title = "Apifox 对应关系"
 icon = "db-table"
 location = "bottom"
+group = "code2api"
+
+# What the last upload answered, one row per batch. Read-only, and filled by the upload itself.
+[[contributes.views]]
+id = "results"
+title = "导入结果"
+location = "bottom"
+group = "code2api"
 
 [[contributes.menus]]
 menu = "tools"
 command = "targets"
+
+[[contributes.menus]]
+menu = "tools"
+command = "results"
 
 [[contributes.menus]]
 menu = "editor.context"

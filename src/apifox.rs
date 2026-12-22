@@ -32,22 +32,22 @@ const PAGE: &str = "upload";
 /// apart: a run that filed every interface and lost half the models is not a clean one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
-    created: u32,
-    updated: u32,
-    ignored: u32,
-    failed: u32,
-    models_created: u32,
-    models_updated: u32,
-    models_ignored: u32,
-    models_failed: u32,
+    pub created: u32,
+    pub updated: u32,
+    pub ignored: u32,
+    pub failed: u32,
+    pub models_created: u32,
+    pub models_updated: u32,
+    pub models_ignored: u32,
+    pub models_failed: u32,
     /// The directories Apifox made or refused: the difference between a batch that landed where the
     /// picker said and one that landed flat in the root. Said when it is not zero, so an import that
     /// quietly ignored the folder an upload asked for is visible in the summary.
-    folders_created: u32,
-    folders_failed: u32,
-    model_folders_created: u32,
-    model_folders_failed: u32,
-    errors: Vec<String>,
+    pub folders_created: u32,
+    pub folders_failed: u32,
+    pub model_folders_created: u32,
+    pub model_folders_failed: u32,
+    pub errors: Vec<String>,
 }
 
 impl Outcome {
@@ -112,7 +112,7 @@ impl Outcome {
 
     /// Adds what a second import of the same upload answered: the batches of a multi-module run
     /// report one summary, and an error anywhere in them says so about the whole run.
-    fn merge(&mut self, other: &Outcome) {
+    pub(crate) fn merge(&mut self, other: &Outcome) {
         self.created += other.created;
         self.updated += other.updated;
         self.ignored += other.ignored;
@@ -207,11 +207,14 @@ struct Batch {
 /// answers the line to show when it finished. `build` turns the routes and the two folders into the
 /// document: the caller owns the parsed project, this module only sends what it is handed.
 /// `scope` is the opened project's root, which is what a remembered answer belongs to.
+/// `report` hears each batch as it answers, including the one that never did: the balloon says the
+/// run's total once, and the table under [`crate::results`] is what keeps the parts readable.
 pub fn upload(
     scope: &str,
     routes: &[Route],
     title: &str,
     build: &mut dyn FnMut(&[Route], &str, &str) -> Built,
+    report: &mut dyn FnMut(&str, &Outcome),
 ) -> Result<String, Error> {
     if routes.is_empty() {
         return Ok("这个范围内没有扫描到接口。".to_string());
@@ -266,6 +269,12 @@ pub fn upload(
                 } else {
                     "本次上传".to_string()
                 };
+                // The row is named as the batch is named everywhere else, and says no interface failed:
+                // the request never reached Apifox, which is its own thing and belongs to the 错误 cell.
+                report(
+                    &batch.label,
+                    &Outcome { errors: vec![format!("这批没有导入成功：{error}")], ..Default::default() },
+                );
                 let before = if index > 0 {
                     format!("前面 {} 批已导入：{}\n", index, done.line())
                 } else {
@@ -274,6 +283,7 @@ pub fn upload(
                 return Err(Error::Failed(format!("{before}{which}没有导入成功：{error}")));
             }
         };
+        report(&batch.label, &outcome);
         done.merge(&outcome);
         let said = if total > 1 { format!("{}：{}", batch.label, outcome.line()) } else { String::new() };
         if outcome.ok() {

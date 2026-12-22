@@ -61,7 +61,9 @@ fn only_the_host_end_needs_the_ide() {
     // remote, so it is a host call too — and still only `apifox` reaches it.
     // `export.rs` is the sixth: the export asks the save dialog and writes the chosen file, the same
     // two host calls `mapping` makes, for whoever wants the document without an Apifox project.
-    let host_end = ["apifox.rs", "export.rs", "lib.rs", "mapping.rs", "remote.rs", "state.rs", "view.rs"];
+    // `results.rs` is the seventh: the other table is a surface too, so it renders the rows an upload
+    // handed it — and reads nothing, since the counters came out of Apifox's answer.
+    let host_end = ["apifox.rs", "export.rs", "lib.rs", "mapping.rs", "remote.rs", "results.rs", "state.rs", "view.rs"];
     let mut talking = files("")
         .into_iter()
         .filter(|(_, text)| text.contains("openidea_plugin"))
