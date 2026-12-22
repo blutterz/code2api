@@ -59,7 +59,9 @@ fn only_the_host_end_needs_the_ide() {
     // hands the edits back; only `lib.rs` drives it.
     // `remote.rs` is the fifth: the per-repository memory lives in the IDE's store and reads the Git
     // remote, so it is a host call too — and still only `apifox` reaches it.
-    let host_end = ["apifox.rs", "lib.rs", "mapping.rs", "remote.rs", "state.rs", "view.rs"];
+    // `export.rs` is the sixth: the export asks the save dialog and writes the chosen file, the same
+    // two host calls `mapping` makes, for whoever wants the document without an Apifox project.
+    let host_end = ["apifox.rs", "export.rs", "lib.rs", "mapping.rs", "remote.rs", "state.rs", "view.rs"];
     let mut talking = files("")
         .into_iter()
         .filter(|(_, text)| text.contains("openidea_plugin"))

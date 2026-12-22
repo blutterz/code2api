@@ -1,7 +1,19 @@
 # code2api
 
-不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和它们的
-请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。
+改完接口不必把服务跑起来、也不必手写文档：code2api 把 Spring（Java/Kotlin）控制器源码直接读成
+OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传 Apifox，也能只导出 openapi.json
+给任何工具。常量路径、`${...}` 占位符、模块前缀、泛型嵌套、继承链上的字段，全按源码里的写法算。
+
+近千接口规模的业务工程实测：951 个接口、870 个数据模型全部从源码展开。
+
+## 截图
+
+> 图片待补，路径为计划位置；补上后即为本页顶部的界面速览。
+
+- Endpoints 面板（扫描结果）：`docs/screenshots/endpoints-panel.png`
+- 上传时的问答（右键包 › code2api › 上传接口文档到 Apifox）：`docs/screenshots/upload-questions.png`
+- Apifox 对应关系表（底部面板，直接改表就是改文件）：`docs/screenshots/targets-table.png`
+- 导出 OpenAPI 文档的结果：`docs/screenshots/export-openapi.png`
 
 ## 解决的是哪几件麻烦事
 
@@ -54,9 +66,16 @@
 - `[模块路径/**]` 小节只作用于它下面的行。
 - 成员文档里的 `@ignore`（可带原因）直接把它挡在文档外。
 
+**导出 OpenAPI**
+
+- 右键控制器、整个包或目录 › code2api › 导出 OpenAPI 文档：选一个工程内的位置，写出
+  `openapi.json`（OpenAPI 3.0.1，含展开的数据模型）。
+- 与上传同一套扫描和模型展开，但文档里不带 Apifox 私有字段；不填令牌、不联网，
+  读不到源码的类型照样保留写下的名字，不凭空生成结构。
+
 **上传到 Apifox**
 
-- 编辑器或项目树里右键单个控制器、整个包或整个目录 › code2api › 上传到 Apifox。
+- 编辑器或项目树里右键单个控制器、整个包或整个目录 › code2api › 上传接口文档到 Apifox。
 - 生成 OpenAPI 3.0.1 文档，每个控制器一个 Apifox 目录，挂在你选的那级目录下面。
 - **去处在上传时选**：依次问 项目 → Apifox 模块 → 接口目录 → 数据模型目录 → 分支，每个问题都从
   Apifox 自己的列表里挑（IDE 原生快捷列表，可搜名称和 ID）。模块和分支只有一条时不问。
@@ -125,6 +144,10 @@
 **要跑起服务才能生成文档吗？**
 不用。整个链路只读源码和配置文件，不起进程、不调接口。服务起不来、依赖内网配置的工程照常能传。
 
+**不用 Apifox，只想要一份 openapi.json？**
+可以：右键控制器或包 › code2api › 导出 OpenAPI 文档，写到工程里你选的位置。这条链路不需要令牌、
+不联网，写出的就是普通 OpenAPI 3.0.1，不带 Apifox 私有字段。
+
 **扫描结果可信到什么程度？**
 在一个近千接口规模的业务工程实测：951 个接口、870 个数据模型全部从源码展开，包括常量路径、
 `${...}` 占位符、`R<IPage<AssetVO>>` 这类嵌套泛型和继承链上的字段。读不到源码的类型**不编**：
@@ -189,7 +212,7 @@ openidea-plugin check .
 | `project.read` | 读控制器源码 | 必需 |
 | `secrets` | 把 Apifox 访问令牌存进系统钥匙串 | 无法上传 |
 | `storage` | 读出旧版本记住的上传去处、搬进工程文件，「清除全部重来」也顺手清掉它 | 旧答案不迁移，照常重新问 |
-| `project.write` | 只写 `.openidea/code2api.toml` 这一个文件：把上传问过一遍的去处记在工程里 | 每次上传都重新问，末尾说明没写进去 |
+| `project.write` | 两类文件，都在这个工程里：`.openidea/code2api.toml` 记上传问过一遍的去处；导出时写你选定的 `openapi.json` | 去处每次上传重新问，末尾说明没写进去；文档导不出来 |
 | `vcs.read` | 读一次 Git 远端地址，认出「同一个仓库的另一个克隆」以沿用答案；地址不出本机 | 新克隆认不出旧答案，照常重新问 |
 | `net:api.apifox.com` | 调用 Apifox 开放接口（拉项目列表、导入文档） | 只能扫描，不能上传 |
 | `net:setting:baseUrl` | 访问你填写的私有化部署地址 | 私有化地址不可用 |

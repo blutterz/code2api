@@ -1,11 +1,11 @@
 id = "blutterz.code2api"
 name = "code2api"
-version = "0.5.0"
-description = "不用启动服务、不用手写文档：把 Spring 控制器的 Java/Kotlin 源码直接读成接口列表和请求/响应数据模型，列进 IDE 的 Endpoints 面板；右键控制器或整个包，一键上传到 Apifox。常量路径、模块前缀、泛型与继承、@ignore 规则都按源码里的写法算。"
+version = "0.5.1"
+description = "改完接口不必把服务跑起来：code2api 把 Spring（Java/Kotlin）控制器源码直接读成 OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "同一仓库的新克隆/工作树首次上传不再重头问：这台机器答过同一个 Git 远端（ssh/https 写法归一，另一个克隆答过也算）就沿用那份答案，确认框里写明「沿用」；工程里一旦有 .openidea/code2api.toml 就只认文件，记忆只是起点，「清除全部重来」把文件连同这份记忆一起删。认远端要多给一个 vcs.read 权限（只读一次远端地址，地址不出本机），不给就照常重新问。文件里写的目录名在 Apifox 树里撞上多个同名时不再取第一个：这次上传改为手选，选好的 ID 写回文件，确认摘要会说明。上传在发送前检查文档内容：源码注释或示例里出现 {{secret:…}} 会停下并报原因——这种占位符会被 IDE 换成真实令牌随请求发出，不该进 Apifox。扫描和上传读的是编辑器里的当前内容：控制器改完没保存也能直接传（从没存过盘的新文件除外）。Endpoints 面板仍按保存触发的重扫更新。"
+change-notes = "新增「导出 OpenAPI 文档」命令：右键控制器、包或目录即可把扫描结果写成工程里的 openapi.json——不起服务、不填令牌、不联网，文档里不含任何 Apifox 私有字段；与上传共用同一套扫描与数据模型展开。扫描、上传两条命令的标题改得更明确（Endpoints 面板 / 接口文档）。上传链路本版本没有改动。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -20,7 +20,7 @@ optional = ["secrets", "storage", "project.write", "vcs.read", "net:api.apifox.c
 [capabilities.reasons]
 secrets = "保存 Apifox 的访问令牌。插件读不到它：请求发出前由 IDE 填入。"
 storage = "读出旧版本记住的上传去处，搬进工程的 .openidea/code2api.toml；「清除全部重来」也清掉它。"
-"project.write" = "把上传时选好的去处写进工程的 .openidea/code2api.toml，下次不用重问，也可以自己改。只写这一个文件。"
+"project.write" = "把上传时选好的去处写进工程的 .openidea/code2api.toml，下次不用重问，也可以自己改；导出时写你选定的 openapi.json。都写在这个工程里。"
 "vcs.read" = "读一次 Git 远端地址，只为认出「同一个仓库的另一个克隆」：新克隆首次上传沿用这台机器上次答过的去处，确认框里会写明。地址不出本机。"
 "net:api.apifox.com" = "列出可选的 Apifox 项目，以及上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
 "net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
@@ -64,12 +64,17 @@ command = "targets"
 
 [[contributes.commands]]
 id = "scan"
-title = "code2api: 扫描接口"
+title = "code2api: 扫描接口（Endpoints 面板）"
 category = "code2api"
 
 [[contributes.commands]]
 id = "upload"
-title = "code2api: 上传到 Apifox"
+title = "code2api: 上传接口文档到 Apifox"
+category = "code2api"
+
+[[contributes.commands]]
+id = "export"
+title = "code2api: 导出 OpenAPI 文档"
 category = "code2api"
 
 # Also reachable from the palette and the Tools menu, which work in every window and on older
@@ -130,6 +135,19 @@ when = "resourceExtname == .java || resourceExtname == .kt"
 [[contributes.menus]]
 menu = "projectView.context"
 command = "upload"
+submenu = "code2api"
+when = "resourceIsDir || resourceExtname == .java || resourceExtname == .kt"
+
+# An export needs the same thing to read as an upload, and nothing else.
+[[contributes.menus]]
+menu = "editor.context"
+command = "export"
+submenu = "code2api"
+when = "resourceExtname == .java || resourceExtname == .kt"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "export"
 submenu = "code2api"
 when = "resourceIsDir || resourceExtname == .java || resourceExtname == .kt"
 

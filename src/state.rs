@@ -115,6 +115,27 @@ impl Host {
         &self.root
     }
 
+    /// A picked save path as the export takes it, beside whether it stayed where it was picked.
+    /// The host only writes inside the project, so a path outside the root falls back to the root's
+    /// own `openapi.json`; the caller says so rather than writing somewhere the person did not see.
+    pub fn destination(&self, picked: &str) -> (String, bool) {
+        let mut path = normalized(picked);
+        if !path.to_ascii_lowercase().ends_with(".json") {
+            path.push_str(".json");
+        }
+        // Bytes, not str slices: a Chinese folder name in the root would cut mid-character.
+        let (picked_, root_) = (path.as_bytes(), self.root.as_bytes());
+        let inside = picked_.len() > root_.len()
+            && picked_[root_.len()] == b'/'
+            && picked_[..root_.len()].eq_ignore_ascii_case(root_);
+        if inside { (path, false) } else { (format!("{}/openapi.json", self.root), true) }
+    }
+
+    /// Writes a file inside the project, creating the directories it needs. Needs `project.write`.
+    pub fn write(&self, path: &str, text: &str) -> Result<(), Error> {
+        self.project.write_file(path, text)
+    }
+
     /// The routes a right-click covers: one controller's, one package's, or — with nothing selected
     /// — the whole project's. A path is matched as a file or as a directory, whichever it is.
     pub fn scoped(&self, routes: &[Route], selected: &[String]) -> Vec<Route> {

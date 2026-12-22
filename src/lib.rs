@@ -8,8 +8,9 @@
 //! `route` reads the annotations through that join and answers what HTTP the project serves.
 //! `schema` reads a type as data: what JSON a type written in a handler or a field arrives as, and the
 //! models a document files them in.
-//! `openapi` turns those routes into the document an API tool imports, and `apifox` is the upload:
-//! the questions asked, the request sent, and the counters that came back.
+//! `openapi` turns those routes into the document an API tool imports, `apifox` is the upload:
+//! the questions asked, the request sent, and the counters that came back, and `export` is the same
+//! document written to a file of the person's choosing — the OpenAPI out, the Apifox left out.
 //! `mapping` is where those answers live: `.openidea/code2api.toml`, a file in the project, so what
 //! an upload asked once stays readable, editable and clearable instead of locked in a store.
 //! `view` is that file as a table: one row per code module, showing the words Apifox displays with the
@@ -20,12 +21,14 @@
 //! The findings go where the IDE already looks for them: `[[contributes.endpoints]]` fills its
 //! Endpoints panel, Search Everywhere and `.http` completion, and the `scan` command answers with
 //! what the project serves. The `upload` command takes a controller or a package from the context
-//! menu to an Apifox project. `project`, `check`, `mapping`, `targets` and `forget` are the settings
-//! page's buttons: which Apifox project this one uploads to, whether the token works, the file the
-//! answers are in, the table over it, and clearing them all.
+//! menu to an Apifox project; the `export` one writes that project's document to an `openapi.json`
+//! instead, for whoever does not upload at all. `project`, `check`, `mapping`, `targets` and
+//! `forget` are the settings page's buttons: which Apifox project this one uploads to, whether the
+//! token works, the file the answers are in, the table over it, and clearing them all.
 
 pub mod apifox;
 pub mod config;
+pub mod export;
 pub mod lang;
 pub mod mapping;
 pub mod openapi;
@@ -89,6 +92,18 @@ impl Plugin for Code2Api {
                 apifox::upload(&scope, &routes, &name, &mut |list, under, models| {
                     report.document(list, &name, under, models)
                 })?
+            }
+            "export" => {
+                let (host, mut report) = Self::report(ctx)?;
+                let mut selected = ctx.selected_paths();
+                if selected.is_empty()
+                    && let Some(editor) = ctx.editor()
+                {
+                    selected.push(editor.path());
+                }
+                let routes = host.scoped(&report.routes, &selected);
+                let name = host.name().to_string();
+                export::run(&host, &mut report, &routes, &name)?
             }
             // The settings-page buttons: which Apifox project, whether the token works, dropping the
             // answers this project remembered, and opening the file they are remembered in.

@@ -185,6 +185,25 @@ fn place(under: &str, group: &str) -> String {
     if under.is_empty() { group.to_string() } else { format!("{under}/{group}") }
 }
 
+/// Drops the Apifox-only `x-apifox-folder` keys, from every operation and every filed model: the
+/// export hands another tool a plain OpenAPI document, with no trace of one product's tree in it.
+pub fn strip_apifox(doc: &mut Value) {
+    if let Some(items) = doc.get_mut("paths").and_then(Value::as_object_mut) {
+        for verb in items.values_mut().filter_map(Value::as_object_mut) {
+            for op in verb.values_mut().filter_map(Value::as_object_mut) {
+                op.remove("x-apifox-folder");
+            }
+        }
+    }
+    let Some(models) = doc.get_mut("components").and_then(Value::as_object_mut) else { return };
+    let schemas = models.get_mut("schemas").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut());
+    for schema in schemas {
+        if let Some(model) = schema.as_object_mut() {
+            model.remove("x-apifox-folder");
+        }
+    }
+}
+
 /// The last segment of a qualified name.
 fn simple(name: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_string()
