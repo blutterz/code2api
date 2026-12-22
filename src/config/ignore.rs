@@ -15,7 +15,7 @@
 //! field.name   = com.x.User.id:userId         # native `target:new value`
 //! class.prefix.path=${server.servlet.context-path}
 //! #max.deep=20                                # a setting in the Apifox Helper spelling
-//! [eairp-gateway/**]                          # scopes the lines below it
+//! [mall-gateway/**]                          # scopes the lines below it
 //! ```
 
 use crate::lang::issue::Issue;

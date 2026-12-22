@@ -1,6 +1,6 @@
 //! Routes over a realistic tree: literal paths without a leading slash, a path written as an
 //! interface constant, a custom mapping annotation, the ignore rules in both spellings, and the
-//! module prefix from `application.yml` — the shapes `eairp`'s controllers actually use.
+//! module prefix from `application.yml` — the shapes `mall`'s controllers actually use.
 
 use code2api::config::Prefs;
 use code2api::resolve::{Config, Index, MemorySources};
@@ -399,7 +399,7 @@ fn turning_the_two_point_dialect_off_leaves_the_2_0_words_unread() {
     assert!(bare.args[0].required, "with the mark unread, Spring rules: an argument a request must carry");
 }
 
-/// A controller written the way `eairp` writes them: no `@Tag`, the group named in the class comment,
+/// A controller written the way `mall` writes them: no `@Tag`, the group named in the class comment,
 /// the service held in the constructor, and handlers that say only which call they make.
 fn delegated() -> MemorySources {
     let mut src = MemorySources::new();
@@ -530,7 +530,7 @@ fn a_deprecation_says_itself_beside_the_flag() {
 fn a_module_tag_decides_where_a_route_is_imported() {
     let mut src = MemorySources::new();
     src.add(
-        "api/eairp-api/src/main/java/com/shop/ReportController.java",
+        "api/mall-api/src/main/java/com/shop/ReportController.java",
         "package com.shop;\n\
          import org.springframework.web.bind.annotation.*;\n\
          /**\n\
@@ -545,7 +545,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
          }\n",
     );
     src.add(
-        "api/eairp-api/src/main/java/com/shop/PlainController.java",
+        "api/mall-api/src/main/java/com/shop/PlainController.java",
         "package com.shop;\n\
          import org.springframework.web.bind.annotation.*;\n\
          @RestController\n\
@@ -556,7 +556,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
          }\n",
     );
     src.add(
-        "api/eairp-api/src/main/java/com/shop/BillController.java",
+        "api/mall-api/src/main/java/com/shop/BillController.java",
         "package com.shop;\n\
          import org.springframework.web.bind.annotation.*;\n\
          /**\n\
@@ -571,7 +571,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
          }\n",
     );
     src.add(
-        "api/eairp-api/src/main/kotlin/com/shop/EmployeeController.kt",
+        "api/mall-api/src/main/kotlin/com/shop/EmployeeController.kt",
         "package com.shop\n\
          import org.springframework.web.bind.annotation.*\n\
          /**\n\
@@ -590,7 +590,7 @@ fn a_module_tag_decides_where_a_route_is_imported() {
     let routes = scan(&index, &mut cfg);
     let module = |name: &str| routes.iter().find(|r| r.function == name).expect("the handler").module.clone();
     assert_eq!(module("list"), "门店端", "the class doc answers before the directory does");
-    assert_eq!(module("x"), "api/eairp-api", "a nested module is named by everything above its src");
+    assert_eq!(module("x"), "api/mall-api", "a nested module is named by everything above its src");
     assert_eq!(module("y"), "会员端", "the bracketed spelling is the same module name");
     assert_eq!(module("z"), "门店端", "a Kotlin class doc is read the same way");
 }

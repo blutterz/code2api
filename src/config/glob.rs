@@ -18,7 +18,7 @@ pub fn matches_route(pattern: &str, route: &str) -> bool {
 }
 
 /// A pattern with no separator is a module or directory name: it matches a path holding that
-/// segment, which is how people scope a rule to one Maven module (`yeairp`, `yeairp-*`).
+/// segment, which is how people scope a rule to one Maven module (`mall`, `mall-*`).
 pub fn matches_any_segment(pattern: &str, path: &str) -> bool {
     if pattern.contains('/') || pattern.contains('\\') {
         return matches(pattern, path);
@@ -78,11 +78,11 @@ mod tests {
 
     #[test]
     fn names_without_separators_reach_any_segment() {
-        assert!(matches_any_segment("yeairp", "yeairp/src/main/java/A.java"));
-        assert!(matches_any_segment("yeairp", "parent/yeairp/src/A.java"));
-        assert!(matches_any_segment("yeairp-*", "parent/yeairp-core/src/A.java"));
-        assert!(!matches_any_segment("yeairp", "parent/yeairp-core/src/A.java"), "a name is not a prefix");
-        assert!(!matches_any_segment("yeairp", "parent/core/src/A.java"));
+        assert!(matches_any_segment("mall", "mall/src/main/java/A.java"));
+        assert!(matches_any_segment("mall", "parent/mall/src/A.java"));
+        assert!(matches_any_segment("mall-*", "parent/mall-core/src/A.java"));
+        assert!(!matches_any_segment("mall", "parent/mall-core/src/A.java"), "a name is not a prefix");
+        assert!(!matches_any_segment("mall", "parent/core/src/A.java"));
         assert!(matches_any_segment("**/dto/**", "m/src/dto/User.java"));
     }
 

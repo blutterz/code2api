@@ -580,7 +580,7 @@ fn a_tagged_module_no_row_covers_adds_its_row_and_stops() {
     let named = || {
         let mut one = route("/mini/order/list", "GET");
         one.module = "门店端".to_string();
-        one.file = "api/eairp-api/src/main/java/com/shop/MiniController.java".to_string();
+        one.file = "api/mall-api/src/main/java/com/shop/MiniController.java".to_string();
         one
     };
     let mock = answered(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["rows"][..])]);
@@ -921,7 +921,7 @@ fn a_model_directory_built_at_the_root_is_remembered_by_its_own_name() {
         Some(MERGE),
         Some(&["7001"]),
         Some(&["new"]),
-        Some(&["eairp/后台模型"]),
+        Some(&["mall/后台模型"]),
         Some(&["root"]),
         Some(GO),
     ]);
@@ -929,7 +929,7 @@ fn a_model_directory_built_at_the_root_is_remembered_by_its_own_name() {
     send(&routes(), "shop").unwrap();
     let sent = imports(&mock).pop().unwrap();
     assert_eq!(options(&sent).get("targetSchemaFolderId"), None, "no parent: the models' own root");
-    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("eairp/后台模型"), "this upload builds it");
+    assert_eq!(carried(&sent)["info"]["x-test-models-under"], json!("mall/后台模型"), "this upload builds it");
     let kept = answers(SCOPE);
     assert_eq!(kept.row_for("core").unwrap().schema_folder.value, "后台模型");
 }
@@ -1085,12 +1085,12 @@ fn being_asked_every_time_asks_once_and_writes_the_answer() {
 
 #[test]
 fn a_folder_in_the_settings_files_every_controller_under_it() {
-    let mock = configured(&ASKS, &[("folder", "\" 后端/eairp/ \"")]);
+    let mock = configured(&ASKS, &[("folder", "\" 后端/mall/ \"")]);
     replies_with(&mock, counters(1, 0, 0, 0, json!([])));
     send(&routes(), "shop").unwrap();
     let body: Value = serde_json::from_slice(&imports(&mock).remove(0).body.unwrap()).unwrap();
     let doc: Value = serde_json::from_str(body["input"].as_str().unwrap()).unwrap();
-    assert_eq!(doc["paths"]["/basic/operator/list"]["get"]["x-apifox-folder"], "后端/eairp/OperatorController");
+    assert_eq!(doc["paths"]["/basic/operator/list"]["get"]["x-apifox-folder"], "后端/mall/OperatorController");
 }
 
 #[test]
@@ -1131,7 +1131,7 @@ fn a_list_that_cannot_be_read_leaves_the_id_to_type() {
     assert_eq!(send(&routes(), "shop").unwrap(), "接口 新增 1、更新 0、跳过 0");
     assert_eq!(imports(&mock)[0].url, "https://api.apifox.com/v1/projects/1024/import-openapi?locale=zh-CN");
 
-    let mock = answered(&[Some(&["eairp"][..])]);
+    let mock = answered(&[Some(&["mall"][..])]);
     replies_without_list(&mock, counters(1, 0, 0, 0, json!([])));
     let error = format!("{}", send(&routes(), "shop").unwrap_err());
     assert!(error.contains("不是项目 ID"), "said: {error}");
@@ -1167,7 +1167,7 @@ fn dismissing_a_question_sends_nothing_and_is_not_reported_as_a_failure() {
 
 #[test]
 fn a_project_id_that_is_not_a_number_is_refused_before_anything_is_sent() {
-    let mock = answered(&[Some(&["eairp"][..])]);
+    let mock = answered(&[Some(&["mall"][..])]);
     replies_without_list(&mock, counters(1, 0, 0, 0, json!([])));
     let error = send(&routes(), "shop").unwrap_err();
     assert!(matches!(error, Error::Invalid(_)), "got {error:?}");

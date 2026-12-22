@@ -175,34 +175,34 @@ fn annotation_blacklist_grows() {
 #[test]
 fn scopes_are_per_module_by_default() {
     let mut b = RuleBook::new();
-    assert!(b.load("field.ignore=remark\n", "eairp-order/", false).is_empty());
+    assert!(b.load("field.ignore=remark\n", "mall-order/", false).is_empty());
     assert!(b.is_ignored(
         What::Field,
-        &Site::new("eairp-order/src/main/java/A.java", "com.x.Order", "remark", &[]),
+        &Site::new("mall-order/src/main/java/A.java", "com.x.Order", "remark", &[]),
         false
     ));
     assert!(
-        !b.is_ignored(What::Field, &Site::new("eairp-user/src/main/java/B.java", "com.x.User", "remark", &[]), false),
+        !b.is_ignored(What::Field, &Site::new("mall-user/src/main/java/B.java", "com.x.User", "remark", &[]), false),
         "the file's own directory scopes its rules"
     );
 
     let mut b = RuleBook::new();
-    assert!(b.load("[eairp-gateway/**]\nfield.ignore=traceId\n", "", false).is_empty());
+    assert!(b.load("[mall-gateway/**]\nfield.ignore=traceId\n", "", false).is_empty());
     assert!(b.is_ignored(
         What::Field,
-        &Site::new("eairp-gateway/src/main/java/A.java", "com.x.Req", "traceId", &[]),
+        &Site::new("mall-gateway/src/main/java/A.java", "com.x.Req", "traceId", &[]),
         false
     ));
     assert!(!b.is_ignored(
         What::Field,
-        &Site::new("eairp-order/src/main/java/A.java", "com.x.Req", "traceId", &[]),
+        &Site::new("mall-order/src/main/java/A.java", "com.x.Req", "traceId", &[]),
         false
     ));
     // The scope line covers every rule below it, until the next one.
     assert!(b.load("field.ignore=spanId\n", "", false).is_empty());
     assert!(b.is_ignored(
         What::Field,
-        &Site::new("eairp-gateway/src/main/java/B.java", "com.x.Req", "spanId", &[]),
+        &Site::new("mall-gateway/src/main/java/B.java", "com.x.Req", "spanId", &[]),
         false
     ));
 }

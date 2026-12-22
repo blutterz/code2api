@@ -402,7 +402,7 @@ mod tests {
             rows: vec![
                 Row {
                     enabled: true,
-                    module: "eairp-order".into(),
+                    module: "mall-order".into(),
                     folder: Cell { value: "7001".into(), named: "后端/订单".into() },
                     ..Default::default()
                 },
@@ -491,7 +491,7 @@ mod tests {
         let mut state = State::default();
         let ascending = ViewEvent::Other { kind: "sort".into(), data: r#"{"column":0,"descending":false}"#.into() };
         assert_eq!(edit(&mut state, &mut map, ascending), Edit::Redraw);
-        assert_eq!(state.order(&map), vec![1, 0], "a-z, common sorts above eairp-order");
+        assert_eq!(state.order(&map), vec![1, 0], "a-z, common sorts above mall-order");
         edit(&mut state, &mut map, cell(0, 6, "否"));
         assert!(!map.rows[1].enabled, "the displayed first row is the file's second");
         assert!(map.rows[0].enabled);
@@ -501,7 +501,7 @@ mod tests {
     fn two_rows_answering_for_one_module_is_refused_rather_than_written() {
         let mut map = table();
         let mut state = State::default();
-        assert_eq!(edit(&mut state, &mut map, cell(1, 0, "eairp-order")), Edit::Nothing);
+        assert_eq!(edit(&mut state, &mut map, cell(1, 0, "mall-order")), Edit::Nothing);
         assert_eq!(map.rows[1].module, "common");
         assert!(state.said.is_some());
     }
@@ -515,7 +515,7 @@ mod tests {
         assert!(map.rows[2].enabled);
         assert_eq!(edit(&mut state, &mut map, ViewEvent::DeleteRows(vec![1])), Edit::Store);
         assert_eq!(map.rows.len(), 2);
-        assert_eq!(map.rows[0].module, "eairp-order");
+        assert_eq!(map.rows[0].module, "mall-order");
     }
 
     #[test]

@@ -155,10 +155,10 @@ fn an_empty_scan_still_builds_a_document() {
 
 #[test]
 fn every_controller_lands_under_the_folder_the_settings_name() {
-    let foldered = document(&[route("/basic/operator/list", Some("GET"))], "shop", "后端/eairp").0["paths"].clone();
+    let foldered = document(&[route("/basic/operator/list", Some("GET"))], "shop", "后端/mall").0["paths"].clone();
     // The tag stays the controller: a folder is where it is filed, not what it is called.
     assert_eq!(foldered["/basic/operator/list"]["get"]["tags"], json!(["OperatorController"]));
-    assert_eq!(foldered["/basic/operator/list"]["get"]["x-apifox-folder"], json!("后端/eairp/OperatorController"));
+    assert_eq!(foldered["/basic/operator/list"]["get"]["x-apifox-folder"], json!("后端/mall/OperatorController"));
 }
 
 /// A handler that takes a body, a query value, a path variable and an object of request fields, and

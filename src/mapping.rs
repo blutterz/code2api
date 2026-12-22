@@ -43,7 +43,7 @@ impl Cell {
 pub struct Row {
     /// Switched off: the module follows the rows above it instead of this one.
     pub enabled: bool,
-    /// The code module (`eairp-order`, `common/common-all`) or a controller's `@module` name. Empty:
+    /// The code module (`mall-order`, `common/common-all`) or a controller's `@module` name. Empty:
     /// the row speaks for every module no other row names.
     pub module: String,
     pub project: Cell,
@@ -334,7 +334,7 @@ const HEADER: &str = concat!(
     "#   moved            接口位置改变时       KEEP 不移动 / MOVE 移动到对应目录\n",
     "#\n",
     "# 按代码模块各来一份（写在下面的 [[module]] 块里，行管着它下面的子模块）：\n",
-    "#   module           模块名（如 eairp-order、common/common-all）或控制器 Javadoc 里 @module 的名字\n",
+    "#   module           模块名（如 mall-order、common/common-all）或控制器 Javadoc 里 @module 的名字\n",
     "#   enabled          关掉这一行，这个模块回到上传时问你\n",
     "#   project、apifox-module、folder（接口目录）、schema-folder（数据模型目录）、branch\n",
     "\n",
@@ -355,7 +355,7 @@ mod tests {
             overwrite: "AUTO_MERGE".into(),
             moved: "MOVE".into(),
             rows: vec![Row {
-                module: "eairp-order".into(),
+                module: "mall-order".into(),
                 folder: Cell { value: "6492412".into(), named: "后端/订单".into() },
                 branch: Cell { value: "开发分支".into(), ..Default::default() },
                 ..Default::default()
@@ -386,14 +386,14 @@ mod tests {
         let map =
             parsed("[[module]]\nmodule = \"\"\nfolder = \"根\"\n[[module]]\nmodule = \"common\"\nfolder = \"公共\"\n");
         assert_eq!(map.row_for("common/common-all").unwrap().folder.value, "公共");
-        assert_eq!(map.row_for("eairp-order").unwrap().folder.value, "根");
+        assert_eq!(map.row_for("mall-order").unwrap().folder.value, "根");
         assert!(map.row_for("x").unwrap().module.is_empty());
     }
 
     #[test]
     fn a_switched_off_row_answers_for_nobody() {
-        let map = parsed("[[module]]\nmodule = \"eairp-order\"\nenabled = false\nfolder = \"订单\"\n");
-        assert!(map.row_for("eairp-order").is_none());
+        let map = parsed("[[module]]\nmodule = \"mall-order\"\nenabled = false\nfolder = \"订单\"\n");
+        assert!(map.row_for("mall-order").is_none());
     }
 
     #[test]

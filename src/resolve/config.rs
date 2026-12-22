@@ -433,21 +433,21 @@ mod tests {
     fn project() -> MemorySources {
         let mut src = MemorySources::new();
         src.add(
-            "eairp-order/.apifox-helper.properties",
+            "mall-order/.apifox-helper.properties",
             "class.prefix.path=${server.servlet.context-path}\nproperties.additional=${module_path}/src/main/resources/application-dev.yml\n",
         );
         src.add(
-            "eairp-order/src/main/resources/application.yml",
-            "# 网关\nserver:\n  port: 8080\n  servlet:\n    context-path: /order # 前缀\nspring:\n  profiles:\n    active: dev\n  datasource:\n    url: jdbc:mysql://127.0.0.1:3306/eairp\n",
+            "mall-order/src/main/resources/application.yml",
+            "# 网关\nserver:\n  port: 8080\n  servlet:\n    context-path: /order # 前缀\nspring:\n  profiles:\n    active: dev\n  datasource:\n    url: jdbc:mysql://127.0.0.1:3306/mall\n",
         );
         src.add(
-            "eairp-order/src/main/resources/application-dev.yml",
+            "mall-order/src/main/resources/application-dev.yml",
             "server:\n  servlet:\n    context-path: /order-dev\n",
         );
-        src.add("eairp-user/src/main/resources/application.yml", "server:\n  servlet:\n    context-path: /user\n");
-        src.add("eairp-user/.code2api.properties", "ignore.field=traceId\n");
+        src.add("mall-user/src/main/resources/application.yml", "server:\n  servlet:\n    context-path: /user\n");
+        src.add("mall-user/.code2api.properties", "ignore.field=traceId\n");
         src.add("application.yml", "project:\n  name: demo\n");
-        src.add("eairp-order/pom.xml", "<project/>");
+        src.add("mall-order/pom.xml", "<project/>");
         src
     }
 
@@ -458,12 +458,12 @@ mod tests {
         // Three base configs, one active profile file, two rules files; the additional file is a repeat.
         assert_eq!(cfg.files.len(), 6, "{:?}", cfg.files);
         assert!(cfg.issues.is_empty(), "{:?}", cfg.issues);
-        let order = "eairp-order";
+        let order = "mall-order";
         assert_eq!(cfg.value(order, "server.port").as_deref(), Some("8080"));
         assert_eq!(cfg.value(order, "project.name").as_deref(), Some("demo"), "the root is a fallback");
         assert_eq!(
             cfg.value(order, "spring.datasource.url").as_deref(),
-            Some("jdbc:mysql://127.0.0.1:3306/eairp"),
+            Some("jdbc:mysql://127.0.0.1:3306/mall"),
             "a colon inside a value stays in it"
         );
         assert_eq!(
@@ -473,7 +473,7 @@ mod tests {
         );
         let prefix = cfg.prefix_path(&format!("{order}/src/main/java/A.java")).unwrap();
         assert_eq!((prefix.text.as_str(), prefix.unresolved.as_slice()), ("/order-dev", &[][..]));
-        assert_eq!(cfg.context_path("eairp-user").unwrap().text, "/user");
+        assert_eq!(cfg.context_path("mall-user").unwrap().text, "/user");
         assert_eq!(cfg.context_path("nowhere"), None);
         assert!(cfg.properties(order).first().unwrap().0 < cfg.properties(order).last().unwrap().0);
     }
@@ -485,7 +485,7 @@ mod tests {
         assert!(
             cfg.book.is_ignored(
                 What::Field,
-                &Site::new("eairp-user/src/main/java/B.java", "com.x.Req", "traceId", &[]),
+                &Site::new("mall-user/src/main/java/B.java", "com.x.Req", "traceId", &[]),
                 false
             ),
             "the native file in that module still reads"
@@ -493,7 +493,7 @@ mod tests {
         assert!(
             !cfg.book.is_ignored(
                 What::Field,
-                &Site::new("eairp-order/src/main/java/A.java", "com.x.Req", "traceId", &[]),
+                &Site::new("mall-order/src/main/java/A.java", "com.x.Req", "traceId", &[]),
                 false
             ),
             "and not one segment over"

@@ -349,7 +349,7 @@ fn a_doc_paragraph_marker_is_not_part_of_the_text() {
     assert_eq!(doc.summary, "一。");
     assert_eq!(doc.describe(), "一。\n\n二段\n\n三段", "the `*` that only marks a new paragraph is dropped");
 }
-/// The shape `eairp`'s services are written in: functions named without bodies, one per line. The
+/// The shape `mall`'s services are written in: functions named without bodies, one per line. The
 /// clause after a bodyless `fun` reached into the declaration below it and dropped every other one.
 #[test]
 fn a_kotlin_interface_keeps_every_bodyless_member() {
