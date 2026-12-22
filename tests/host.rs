@@ -103,6 +103,21 @@ fn a_project_without_containers_lists_nothing() {
     assert_eq!(rows, Vec::new());
 }
 
+#[test]
+fn an_unsaved_edit_shows_on_the_panel_as_the_host_reads_open_editors_first() {
+    let mock = MockHost::install();
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    let edited = CONTROLLER.replace("pageList", "listAll");
+    mock.open_editor("/project/core/src/main/java/com/shop/OperatorController.java", "java", &edited, &[]);
+    let rows = Code2Api::default()
+        .endpoints(&mock.invocation())
+        .unwrap()
+        .into_iter()
+        .map(|e| e.handler.unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(rows, ["com.shop.OperatorController#listAll"], "the buffer wins over the file on disk");
+}
+
 const SUPPLIER: &str = "package com.shop;\n\
      import org.springframework.web.bind.annotation.*;\n\
      @RestController\n\
