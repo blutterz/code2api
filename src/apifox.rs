@@ -7,7 +7,7 @@ use crate::mapping::{self, Cell, Mapping, Row};
 use crate::openapi::Built;
 use crate::resolve::module_of;
 use crate::route::Route;
-use openidea_plugin::{Error, HttpRequest, HttpResponse, PickItem, host};
+use openidea_plugin::{Error, HttpRequest, HttpResponse, LogLevel, PickItem, host};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::{Cell as Flag, RefCell};
@@ -240,8 +240,10 @@ pub fn upload(
         .collect();
     let steps = 3 + batches.len() as u32;
     task.report(2, Some(steps), Some("生成 OpenAPI 文档"));
-    let skipped: usize = batches.iter().map(|b| b.built.skipped.len()).sum();
-    let notes: usize = batches.iter().map(|b| b.built.notes.len()).sum();
+    let skipped = told(&batches, |b| &b.built.skipped, "路径含未解析的占位符，未上传");
+    // A type the source left vague is not a failed upload, so it is logged rather than said on
+    // screen: `R<*>` says the controller never named it, and a count beside 新增 34 reads as a loss.
+    told(&batches, |b| &b.built.notes, "类型没能完全展开");
     if task.is_cancelled() || !settings.confirm(title, &batches, skipped, unreadable)? {
         return Ok("已取消上传。".to_string());
     }
@@ -285,9 +287,6 @@ pub fn upload(
     if skipped > 0 {
         line.push_str(&format!("；{skipped} 个路径含未解析的占位符，未上传"));
     }
-    if notes > 0 {
-        line.push_str(&format!("；{notes} 个类型没能完全展开"));
-    }
     if settings.unwritten.get() {
         line.push_str(&format!("；这次选好的去处没写进 {}（没给写工程文件的权限），下次上传会重新问", mapping::PATH));
     }
@@ -296,6 +295,25 @@ pub fn upload(
     } else {
         Err(Error::Failed(format!("部分接口没有导入成功：{line}")))
     }
+}
+
+/// Writes out what the build gave up on, one log line per distinct sentence, and answers with how
+/// many there were. The name of the type that stopped the reader is the part worth keeping, and it
+/// belongs to the log: the one fixing the reader wants the sentence, and the caller decides whether
+/// the count is worth a place on screen too.
+fn told(batches: &[Batch], which: fn(&Batch) -> &Vec<String>, why: &str) -> usize {
+    let mut said: Vec<&String> = Vec::new();
+    for batch in batches {
+        for line in which(batch) {
+            if !said.contains(&line) {
+                said.push(line);
+            }
+        }
+    }
+    for line in &said {
+        host::log(LogLevel::Warn, &format!("code2api: {why}：{line}"));
+    }
+    said.len()
 }
 
 /// Stops before anything is built when the token is not there to send. A capability the user never

@@ -1148,6 +1148,24 @@ fn a_path_with_an_unresolved_placeholder_is_left_out_and_said_so() {
 }
 
 #[test]
+fn a_type_that_stayed_unexpanded_is_logged_and_said_nowhere_on_screen() {
+    let mock = answered(&ASKS);
+    replies_with(&mock, counters(1, 0, 0, 0, json!([])));
+    let line = upload(SCOPE, &routes(), "shop", &mut |list, under, _models| {
+        let (doc, skipped) = document(list, "shop", under);
+        Built { doc, skipped, notes: vec!["com.shop.Page：项目里没有这个类型".to_string()] }
+    })
+    .unwrap();
+    assert_eq!(line, "接口 新增 1、更新 0、跳过 0", "a vague source type is not a failed upload");
+    let logged = mock.logs().into_iter().map(|(_, said)| said).collect::<Vec<_>>();
+    assert_eq!(
+        logged,
+        ["code2api: 类型没能完全展开：com.shop.Page：项目里没有这个类型"],
+        "the sentence belongs to the log"
+    );
+}
+
+#[test]
 fn a_partial_import_never_reads_as_a_success() {
     let mock = answered(&ASKS);
     let errors = json!([
