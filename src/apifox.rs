@@ -1190,6 +1190,7 @@ impl Settings {
             return Ok(None);
         };
         let Some(chosen) = Decision::from_id(&chosen) else {
+            unanswered(title, &chosen);
             return Ok(None);
         };
         self.record(|map| write(map, chosen.id().to_string()));
@@ -1781,10 +1782,13 @@ impl<'a> Lists<'a> {
             };
             return Ok(Some((found.map(|folder| folder.id), named, name)));
         }
-        Ok(rows
-            .iter()
-            .find(|folder| folder.id.to_string() == chosen)
-            .map(|folder| (Some(folder.id), folder.path.clone(), String::new())))
+        match rows.iter().find(|folder| folder.id.to_string() == chosen) {
+            Some(folder) => Ok(Some((Some(folder.id), folder.path.clone(), String::new()))),
+            None => {
+                unanswered(title, &chosen);
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -1794,7 +1798,10 @@ impl<'a> Lists<'a> {
 /// failure reading `cancelled`, which sounds like the server turned it down.
 fn ask_pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
     match host::pick(title, items) {
-        Err(Error::Cancelled) => Ok(None),
+        Err(Error::Cancelled) => {
+            closed(title);
+            Ok(None)
+        }
         answer => answer,
     }
 }
@@ -1802,7 +1809,10 @@ fn ask_pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
 /// [`ask_pick`] for the questions answered by typing.
 fn ask_input(title: &str, current: Option<&str>) -> Result<Option<String>, Error> {
     match host::input(title, current) {
-        Err(Error::Cancelled) => Ok(None),
+        Err(Error::Cancelled) => {
+            closed(title);
+            Ok(None)
+        }
         answer => answer,
     }
 }
@@ -1810,9 +1820,25 @@ fn ask_input(title: &str, current: Option<&str>) -> Result<Option<String>, Error
 /// [`ask_pick`] for the go-ahead, where the answer is a yes or a no.
 fn ask_confirm(title: &str, body: &str) -> Result<bool, Error> {
     match host::confirm(title, body) {
-        Err(Error::Cancelled) => Ok(false),
+        Err(Error::Cancelled) => {
+            closed(title);
+            Ok(false)
+        }
         answer => answer,
     }
+}
+
+/// Which question the host closed. On screen the run only stops, so the log is the one place that
+/// says how far it got — and whether it stopped on an answer at all.
+fn closed(title: &str) {
+    host::log(LogLevel::Warn, &format!("code2api: 提问「{title}」被宿主关闭，上传到此停止"));
+}
+
+/// An answer naming nothing the plugin offered: the pick hands back a key, so this is a row from a
+/// list that changed under the dialog. The run stops as it does for an unknown id anywhere, but the
+/// log says which question and with what, since on screen it reads as a 取消 nobody pressed.
+fn unanswered(title: &str, chosen: &str) {
+    host::log(LogLevel::Warn, &format!("code2api: 提问「{title}」答了「{chosen}」，不在给出的选项里"));
 }
 
 /// A list row's name by its id, which is all a quick pick answers back with.
