@@ -8,11 +8,13 @@ OpenAPI 3 接口文档——列进 IDE 的 Endpoints 面板，右键一键上传
 
 ## 截图
 
-> 图片待补，路径为计划位置；补上后即为本页顶部的界面速览。
+> 后四张待补，路径为计划位置；补上后即为本页顶部的界面速览。
 
-- Endpoints 面板（扫描结果）：`docs/screenshots/endpoints-panel.png`
-- 代码识别设置页（开关、层数、全局规则）：`docs/screenshots/builtin-settings.png`、
-  `docs/screenshots/custom-settings.png`
+- Endpoints 面板（扫描结果，用面板顶部的 **框架** 筛掉 IDE 自带的那一份）：
+  `docs/screenshots/endpoints-panel.png`
+- 内置规则页（框架开关）：`docs/screenshots/builtin-settings.png`；同页往下是类型层数与重新扫描：
+  `docs/screenshots/builtin-settings-deep.png`
+- 自定义规则页（全局规则文本、密钥）：`docs/screenshots/custom-settings.png`
 - 上传时的问答（右键包 › code2api › 上传接口文档到 Apifox）：`docs/screenshots/upload-questions.png`
 - Apifox 对应关系表（底部面板，直接改表就是改文件）：`docs/screenshots/targets-table.png`
 - 导入结果表（同一面板的另一个页签，每批一行）：`docs/screenshots/results-table.png`
