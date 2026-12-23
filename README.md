@@ -6,10 +6,16 @@
 
 写完接口，不用把服务跑起来，也不用手写文档：code2api 直接读 Spring 和 JAX-RS 的 Java / Kotlin
 源码，生成 OpenAPI 3 文档。结果列在 IDE 的 Endpoints 面板里，可以一键传到 Apifox，也可以只导出一个
-`openapi.json` 给别的工具用。
+`openapi.json` 给别的工具用。改完接口的那轮 AI 对话，收尾也能自己把契约传上去——插件对外开了两条
+MCP 工具，`list_endpoints` 和 `upload_apifox`。
 
 值得用它的几件事：
 
+- **AI 收官时自己传**：agent 先调 `list_endpoints` 把源码里的真实 `METHOD /path` 抄准，再调
+  `upload_apifox` 只传它点名的那几条。两条工具都不弹问题：路径对不上就整批不发并回相近的写法，
+  没答过的去处整批停下并说出缺哪一行——绝不替你编 Apifox 项目 ID 或目录名。上传那条标了
+  destructive，IDE 会先在自己的窗口里问一次。IDE 里的 agent 装好就认得，IDE 外面的连
+  `openidea --mcp-stdio` 也能用；贴给 AI 的规则模板在 [docs/agent-rules.md](docs/agent-rules.md)。
 - **改完就能传**：读的是编辑器里的当前内容，不保存也能扫、能传；整个过程不起进程、不发请求，服务起不来
   的工程照常出文档。
 - **路径拼得对**：常量引用按源码折成真实路径（`"/api" + VERSION` 出 `/api/v1`），`${...}` 占位符查的是
@@ -125,6 +131,10 @@ cargo run --example routes -- samples/demo-api
   新增 / 更新 / 跳过 / 失败和 Apifox 回过来的错都留着，气泡消失后还能查。
 - **设置三页**：上传到 Apifox、内置规则、自定义规则。同样的项也都做成命令，命令面板搜 `code2api`
   或从工具菜单进，任何窗口都有效。
+- **让 AI 收官时自己传**：两条 MCP 工具——`list_endpoints` 把源码里的真实 `METHOD /path` 抄给模型，
+  `upload_apifox` 只传它点名的那几条。工具不会弹问题，也没答过的去处就整批停下并说出缺哪一行，
+  绝不替你编 Apifox 项目 ID。IDE 里的 agent 装好就认得，IDE 外面的连 `openidea --mcp-stdio` 也能用；
+  贴给 AI 的规则在 [docs/agent-rules.md](docs/agent-rules.md)。
 
 ## 怎么用
 
