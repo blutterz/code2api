@@ -1,0 +1,77 @@
+name: 问题报告
+description: 扫错了、漏了、传不上去、界面不对
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        把这几样填全，能省下来回追问的几轮。
+
+        **贴代码之前请脱敏**：公司真实的接口名、域名、字段名换成 `demo` 这种假名字，不影响我们定位问题。
+        令牌不用贴，也不用提它——插件本来就读不到令牌明文。
+  - type: input
+    id: versions
+    attributes:
+      label: 插件版本与 OpenIDEA 版本
+      description: 设置 › 插件里能看到；IDE 版本在 帮助 › 关于
+      placeholder: code2api 0.6.0 / OpenIDEA 0.1.62
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 哪一条链路出问题
+      options:
+        - 扫描 / Endpoints 面板
+        - 导出 openapi.json
+        - 上传到 Apifox
+        - 设置页（内置规则 / 自定义规则 / 上传到 Apifox）
+        - 对应关系表 / 导入结果表
+        - 其它
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望看到什么，实际看到什么
+      description: 一句话就够。比如「`/order/{id:\d+}` 这条应该出两条接口，只出了一条」
+      placeholder: |
+        期望：
+        实际：
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小复现代码
+      description: |
+        贴控制器类就够，不用贴整个工程。路径算不对的，把相关的常量类和 `application.yml` 片段一起贴上；
+        字段展开不对的，把 DTO 和它用的注解贴上。
+      render: java
+      placeholder: |
+        @RestController
+        @RequestMapping(ApiPaths.BASE + "/users")
+        public class UserController {
+            @GetMapping("/{id:\\d+}")
+            public String get(@PathVariable Long id) { ... }
+        }
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 上传类问题：把「导入结果」表里的报错原样抄过来
+      description: |
+        那是 Apifox 回说的话，看得出错在哪一边。通知气泡消失了也能查：底部面板的 **导入结果** 页签，
+        或者命令 `code2api: 显示导入结果表`。不是上传问题就留空。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 已经确认过
+      options:
+        - label: 用的是市场里最新的包（或自己重新 build 过）
+          required: false
+        - label: 改完代码保存过（从没存过盘的新文件扫不到，这是已知限制）
+          required: false
+        - label: 测试工程没有放在链接插件的目录里（放了会让插件重载、正在等的提问被撤回）
+          required: false

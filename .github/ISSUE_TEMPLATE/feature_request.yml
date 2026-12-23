@@ -1,0 +1,39 @@
+name: 功能请求
+description: 想加的认法、想去掉的麻烦
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你现在卡在哪一步
+      description: 具体到写法更好，比如「Feign 接口里的方法扫不到」「Kotlin 的 sealed class 展不开」
+      placeholder: 我们的工程里有……，现在只能……
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: 现在你怎么绕过去
+      description: 手工补文档、换别的工具、还是干脆不写。知道绕行方式能判断这件事有多挡路
+    validations:
+      required: false
+  - type: textarea
+    id: want
+    attributes:
+      label: 希望它变成什么样
+      description: 有个例子最好：贴一段代码，说清期望扫出什么
+      placeholder: |
+        比如下面这段，希望出两条接口：
+      render: java
+    validations:
+      required: true
+  - type: dropdown
+    id: willing
+    attributes:
+      label: 你愿意自己提 PR 吗
+      options:
+        - 愿意，先说说要改哪儿
+        - 愿意，我照 CONTRIBUTING.md 来
+        - 没时间，求维护者
+    validations:
+      required: true

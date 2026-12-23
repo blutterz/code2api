@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 报告安全问题
+    url: https://github.com/blutterz/code2api/security/advisories/new
+    about: 漏洞请先走私密通道，修好之前公开条目等于把方法发给所有人
+  - name: 使用上的疑问
+    url: https://github.com/blutterz/code2api#readme
+    about: 先看 README 的「常见问题」和 docs/ 那两页；没有答案再开 issue
