@@ -5,21 +5,51 @@
 
 ## 先接上（一次配好）
 
-**IDE 里的 agent**：插件装好就认得，不用配任何东西。code2api 的两条工具会和 IDE 自带的工具一起出现在
+**IDE 里的 agent**：插件装好就认得，不用配任何东西，也不用打开下面那个 MCP Server 开关——那是给外面
+接进来的客户端的。code2api 的两条工具会和 IDE 自带的工具一起出现在
 它的工具列表里，名字带插件前缀：`blutterz_code2api__list_endpoints`、`blutterz_code2api__upload_apifox`。
 
-**IDE 外面的 agent**（终端里跑的、别的编辑器的）：连到这台机器上开着的 OpenIDEA，一行 stdio 配置：
+**IDE 外面的 agent**（终端里跑的、别的编辑器的）：连到这台机器上开着的 OpenIDEA，一段 stdio 配置：
 
 ```json
 {
   "mcpServers": {
-    "openidea": { "command": "openidea", "args": ["--mcp-stdio", "--project", "/你的/工程/绝对路径"] }
+    "openidea": {
+      "command": "C:/Program Files/OpenIDEA/openidea.exe",
+      "args": ["--mcp-stdio", "--project", "e:/你的/工程/绝对路径"]
+    }
   }
 }
 ```
 
+`command` 写**你机器上的实际安装位置**。装完 IDE 通常不会把 `openidea` 放进 PATH，裸命令会让 agent
+连进程都起不来，而它报回来的话看着像这份 JSON 写错了。
+
 令牌不进这份配置，IDE 重启了它照样能用：令牌始终留在系统钥匙串里，由 IDE 在请求发出的那一瞬间填进
-`Authorization` 头。这条路的代价是**必须有一个开着的 OpenIDEA 窗口**——它不在这个机器上跑着，工具就不存在。
+`Authorization` 头。
+
+这条路把 OpenIDEA 变成**硬前置**，三样缺一样都不通：
+
+1. OpenIDEA 进程在跑；
+2. `--project` 那个工程开在某个窗口里——桥按工程挑窗口，没打开的工程不服务；
+3. **Settings › Agents › MCP Server 打开**。它是设置项 `mcpServer.enabled`，**默认关着**，
+   没开就没有 server 在监听。
+
+`openidea --mcp-stdio` 只是个壳：真正的 server 活在 IDE 进程里，壳读 `<app data>/mcp/server.json`
+问出它监听在哪，再把请求转发过去。上面三样缺任何一样，那个文件就不在或是旧的，于是**每一个请求**
+（`initialize`、`tools/list`、`tools/call` 都是）回同一句话，而壳自己不退出、`stderr` 全空：
+
+```
+OpenIDEA's MCP server is not running. Start OpenIDEA, open <你的工程> in it,
+and turn on Settings › Agents › MCP Server
+```
+
+撞到这句话别去改 JSON——它说的是 IDE 那边没就绪，不是这里写错了。第 3 条在 **Settings 界面里**打开
+就当场生效，不用重启 IDE；手改 `settings.toml` 不走那条路，那种改法要重启才认。
+
+至于配 MCP 的那一侧，有的宿主自己也加一道闸。TRAE 的 IDE 要把设置项
+`trae.mcp.enableWorkspaceMcp` 打开（默认关）才会读工程里的 `.trae/mcp.json`；TRAE 的 CLI 没有这道，
+sidecar 直接生效。
 
 **会弹的东西只剩 IDE 自己的**：插件在这条路上一个问题都不问（宿主也不许它问）。第一次调用时，IDE 会按
 它自己的规矩问一次「允许这个插件的工具」——按工程记住，答过一次就不再打扰；`upload_apifox` 标了
@@ -141,7 +171,8 @@ destructive，每次上传 IDE 还会确认一遍要发的那几条路径。这�
 
 ## 这条路覆盖不到的时候
 
-- **用的是 IntelliJ IDEA**（OpenIDEA 没运行）：工具不存在。照旧手动传，或临时开一个 OpenIDEA 窗口。
+- **上面三样缺任何一样**（没开 OpenIDEA、工程没开在窗口里、MCP Server 没打开）：工具调用只会拿回那句
+  `not running`。这不是插件能补的——照旧手动传，或把缺的那样补上。用的是 IntelliJ IDEA 也一样，它没有这个桥。
 - **从没手动传过的新工程**：`.openidea/code2api.toml` 里没答案，`missing` 会把缺的模块列出来。第一次
   还是在 IDE 里手动传一遍，把去处答出来。
 - **接口在 Apifox 里被删了**：工具不会知道，也不会管。`deleteUnmatchedResources` 写死 `false`，任何

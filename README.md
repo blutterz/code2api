@@ -15,7 +15,8 @@ MCP 工具，`list_endpoints` 和 `upload_apifox`。
   `upload_apifox` 只传它点名的那几条。两条工具都不弹问题：路径对不上就整批不发并回相近的写法，
   没答过的去处整批停下并说出缺哪一行——绝不替你编 Apifox 项目 ID 或目录名。上传那条标了
   destructive，IDE 会先在自己的窗口里问一次。IDE 里的 agent 装好就认得，IDE 外面的连
-  `openidea --mcp-stdio` 也能用；贴给 AI 的规则模板在 [docs/agent-rules.md](docs/agent-rules.md)。
+  `openidea --mcp-stdio` 也能用（前提：OpenIDEA 开着、工程开在窗口里、Settings › Agents ›
+  MCP Server 打开）；贴给 AI 的规则模板在 [docs/agent-rules.md](docs/agent-rules.md)。
 - **改完就能传**：读的是编辑器里的当前内容，不保存也能扫、能传；整个过程不起进程、不发请求，服务起不来
   的工程照常出文档。
 - **路径拼得对**：常量引用按源码折成真实路径（`"/api" + VERSION` 出 `/api/v1`），`${...}` 占位符查的是
@@ -133,8 +134,8 @@ cargo run --example routes -- samples/demo-api
   或从工具菜单进，任何窗口都有效。
 - **让 AI 收官时自己传**：两条 MCP 工具——`list_endpoints` 把源码里的真实 `METHOD /path` 抄给模型，
   `upload_apifox` 只传它点名的那几条。工具不会弹问题，也没答过的去处就整批停下并说出缺哪一行，
-  绝不替你编 Apifox 项目 ID。IDE 里的 agent 装好就认得，IDE 外面的连 `openidea --mcp-stdio` 也能用；
-  贴给 AI 的规则在 [docs/agent-rules.md](docs/agent-rules.md)。
+  绝不替你编 Apifox 项目 ID。IDE 里的 agent 装好就认得，IDE 外面的连 `openidea --mcp-stdio` 也能用
+  （要 OpenIDEA 开着、工程开在窗口里、MCP Server 开关打开）；贴给 AI 的规则在 [docs/agent-rules.md](docs/agent-rules.md)。
 
 ## 怎么用
 
