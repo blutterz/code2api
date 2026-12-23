@@ -1,5 +1,9 @@
 # code2api
 
+[![CI](https://github.com/blutterz/code2api/actions/workflows/ci.yml/badge.svg)](https://github.com/blutterz/code2api/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/blutterz/code2api)](https://github.com/blutterz/code2api/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 写完接口，不用把服务跑起来，也不用手写文档：code2api 直接读 Spring 和 JAX-RS 的 Java / Kotlin
 源码，生成 OpenAPI 3 文档。结果列在 IDE 的 Endpoints 面板里，可以一键传到 Apifox，也可以只导出一个
 `openapi.json` 给别的工具用。

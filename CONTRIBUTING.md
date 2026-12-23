@@ -22,7 +22,8 @@ cargo test
 openidea-plugin check .
 ```
 
-四条都绿了才好 review。测试全部离线：它们对着一个 mock host 发出请求，再断言真正发出去的字节长什么样，
+四条都绿了才好 review —— CI 跑的就是同样这四条，[Actions](https://github.com/blutterz/code2api/actions/workflows/ci.yml)
+页上能看到每次的结果。测试全部离线：它们对着一个 mock host 发出请求，再断言真正发出去的字节长什么样，
 所以不需要 Apifox 令牌，也不会联网。
 
 ## 改动识别行为的时候

@@ -1,0 +1,60 @@
+name: CI
+
+# 四条闸门跑在 Linux 上：这个 crate 没有任何按系统分叉的代码（src 与 tests 里搜不到
+# cfg(unix) / cfg(windows) / std::os），所以不必为每个平台各编一遍。
+# 这里不打 .oiplugin：CI 没有发布者私钥，产出一个未签名的包只会让人以为那是官方分发件。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # 与本地开发同一版本：clippy 的 lint 集合随版本变，装进新 lint 不该让 CI 无端变红。
+  RUST: "1.100.1"
+  # openidea-plugin CLI 挂在 IDE 的正式版 release 上。锁 tag，不用 latest：
+  # 上游一改清单校验规则，CI 就红了，而我们的代码什么都没动。
+  IDE_TAG: "v0.1.62"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 用 runner 自带的 rustup，不引第三方 action。
+      - name: 装工具链与 wasm 目标
+        run: |
+          rustup toolchain install "$RUST" --profile minimal \
+            --target wasm32-wasip2 --component rustfmt --component clippy
+          rustup default "$RUST"
+          rustc -V && cargo -V
+
+      - name: 取 openidea-plugin CLI
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fL \
+            "https://github.com/l0ng-ai/openidea/releases/download/${IDE_TAG}/openidea-plugin-linux-x86_64.gz" \
+            | gunzip > "$HOME/.local/bin/openidea-plugin"
+          chmod +x "$HOME/.local/bin/openidea-plugin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          openidea-plugin --help 2>&1 | head -3 || true
+
+      - name: 格式
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # 测试全部离线：对着 mock host 发请求，再断言真正发出去的字节。
+      - name: 测试
+        run: cargo test
+
+      - name: 构建 wasm 并校验清单
+        run: |
+          openidea-plugin build .
+          openidea-plugin check .
