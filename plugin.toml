@@ -1,11 +1,11 @@
 id = "blutterz.code2api"
 name = "code2api"
-version = "0.6.0"
-description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。"
+version = "0.7.0"
+description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。改完接口的那轮 AI 对话，收尾也能自己传：插件对外开了两条 MCP 工具。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "接口文档现在也读 JAX-RS 的资源类（@Path、@GET、@Consumes 这些），和 Spring 走同一套扫描、上同一张 Endpoints 面板；面板每行都写明是谁读的（code2api · Spring / code2api · JAX-RS），用顶部的 框架 一筛就把 IDE 自己猜的那份分开。展开字段模型时 GSON 与 Fastjson 的注解和 Jackson 一样认。代码识别的设置页按官方那棵树分成两页：内置规则放框架开关、类型层数和重新扫描，自定义规则放一个文本框——写法同 .apifox-helper.properties，是插件规则文件之外再多的一层。上传另有一张导入结果表，每批一行列出接口与数据模型的新增/更新/跳过/失败，以及 Apifox 回说的错。上传中途提问被关掉时不再报失败，日志会写明停在哪一问。"
+change-notes = "改完接口的那轮 AI 对话，现在能自己收尾：插件对外开了两条 MCP 工具，list_endpoints 把源码里的真实 METHOD /path 抄给模型，upload_apifox 只传它点名的那几条。工具不会弹问题——窗口外来的调用没有地方放提问——所以路径在源码里对不上就整批不发并回相近的写法，去处没人答过就整批停下并说出缺的是哪一行，绝不替你编 Apifox 项目 ID 或目录名。上传那条标了 destructive，IDE 会先在自己的窗口里问一次才让字节出门。IDE 里的 agent 装好就认得这两条，IDE 外面的连 openidea --mcp-stdio 也能用；贴给 AI 的规则模板在 docs/agent-rules.md，写明什么时候该调、答回来的是什么。扫描、面板与上传本身没有改动。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
