@@ -1,0 +1,13 @@
+{
+  "title": "列出这个工程源码里的接口",
+  "type": "object",
+  "properties": {
+    "filter": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "路径、类名或方法名里的一段，大小写不敏感。不给就只回计数与还缺的答案。"
+    }
+  },
+  "additionalProperties": false
+}

@@ -110,8 +110,9 @@ impl State {
 
 /// A cell as the table shows it: the words Apifox displays, with the id they stand for after them — so
 /// a person reads the name, and the number the file keeps sits where they would type. 只看名称 drops the
-/// id, for a table that has nothing to check it against.
-fn word(cell: &Cell, bare: bool) -> String {
+/// id, for a table that has nothing to check it against. The agent's table over the same file says it
+/// the same way, so what a person reads in the IDE is what a model is told.
+pub(crate) fn word(cell: &Cell, bare: bool) -> String {
     let named = cell.named.trim();
     let value = cell.value.trim();
     if named.is_empty() || named == value {

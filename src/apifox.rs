@@ -203,6 +203,19 @@ struct Batch {
     built: Built,
 }
 
+/// Who an upload may ask its questions of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The person, in the IDE: every answer the settings and the project's file leave open goes to a
+    /// dialog, and a dialog the host closes stops the run.
+    #[default]
+    Live,
+    /// Nobody: an agent driving the upload from outside the window. A question left open is a refusal
+    /// to guess, not a prompt — the host forbids prompts there anyway, so this mode is what makes the
+    /// stop say which answer is owed rather than failing with an opaque `Invalid`.
+    Headless,
+}
+
 /// Uploads `routes` as one import per Apifox target, asking the questions the settings left open, and
 /// answers the line to show when it finished. `build` turns the routes and the two folders into the
 /// document: the caller owns the parsed project, this module only sends what it is handed.
@@ -216,23 +229,97 @@ pub fn upload(
     build: &mut dyn FnMut(&[Route], &str, &str) -> Built,
     report: &mut dyn FnMut(&str, &Outcome),
 ) -> Result<String, Error> {
+    run(scope, routes, title, Mode::Live, build, report)
+}
+
+/// [`upload`] asked to run without anyone to answer: the agent's path. Same questions, same requests,
+/// and a stop that lists what is still owed instead of saying 已取消.
+pub fn upload_headless(
+    scope: &str,
+    routes: &[Route],
+    title: &str,
+    build: &mut dyn FnMut(&[Route], &str, &str) -> Built,
+    report: &mut dyn FnMut(&str, &Outcome),
+) -> Result<String, Error> {
+    run(scope, routes, title, Mode::Headless, build, report)
+}
+
+/// What a headless upload over `routes` would stop on: every question nobody has answered yet, said as
+/// the thing to go and fix. The same fold the run reads its answers from — the page, then the project's
+/// file over it — so this cannot name a question the upload would not ask.
+///
+/// It asks nothing and calls nothing: no dialog, and no read of Apifox's lists to turn a written name
+/// into an id. An agent should learn what is missing before it tries, not spend the token on a run that
+/// cannot finish. A file this cannot parse answers with nothing, since the upload itself says what is
+/// wrong with a file it cannot read.
+pub fn owed(scope: &str, routes: &[Route]) -> Vec<String> {
+    let Ok(settings) = Settings::read(scope, Mode::Headless) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if !host::secret_is_set(TOKEN) {
+        out.push(format!("还没有 Apifox 访问令牌：填在 设置 › 插件 › Code2Api › {PAGE} 页"));
+    }
+    let map = settings.map.borrow();
+    if !map.project.filled() {
+        out.push(format!("{} 里没有 project：这批接口传到哪个 Apifox 项目", mapping::PATH));
+    }
+    for (asked, written, key, title) in [
+        (settings.mode, map.overwrite.as_str(), "overwrite", "已存在的接口如何处理"),
+        (settings.schema_mode, map.schema_overwrite.as_str(), "schema-overwrite", "已存在的数据模型如何处理"),
+    ] {
+        // The same fold the run reads: the page's answer, then the file's under it, then the question.
+        if asked.is_none() && Decision::from_id(written).is_none() {
+            out.push(format!("{} 里没有 {key}：{title}", mapping::PATH));
+        }
+    }
+    if settings.moved.is_none() && !matches!(map.moved.as_str(), "MOVE" | "KEEP") {
+        out.push(format!("{} 里没有 moved：接口换了路径要不要挪它在 Apifox 里的位置", mapping::PATH));
+    }
+    // A module answers for itself only when a row names it: a parent's row pins a destination without
+    // claiming to have placed the rest, which is why the questions go out for it.
+    let loose = routes
+        .iter()
+        .map(|route| route.module.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|module| !map.rows.iter().any(|row| row.enabled && row.module == *module))
+        .collect::<Vec<_>>();
+    if !loose.is_empty() {
+        let named = loose.iter().map(|module| format!("「{module}」")).collect::<Vec<_>>().join("、");
+        out.push(format!(
+            "{named} 在 {} 里还没有自己的一行：接口目录、数据模型目录、模块和分支都没人答过",
+            mapping::PATH
+        ));
+    }
+    out
+}
+
+fn run(
+    scope: &str,
+    routes: &[Route],
+    title: &str,
+    mode: Mode,
+    build: &mut dyn FnMut(&[Route], &str, &str) -> Built,
+    report: &mut dyn FnMut(&str, &Outcome),
+) -> Result<String, Error> {
     if routes.is_empty() {
         return Ok("这个范围内没有扫描到接口。".to_string());
     }
-    ensure_token()?;
-    let settings = Settings::read(scope)?;
+    ensure_token(mode)?;
+    let settings = Settings::read(scope, mode)?;
     settings.usable()?;
     let task = host::begin_task("上传接口到 Apifox", true);
     let Some(answers) = settings.answers()? else {
-        return Ok("已取消上传。".to_string());
+        return settings.halt("已取消上传。");
     };
     if let Some(said) = settings.unmapped(routes, &answers)? {
-        return Ok(said);
+        return settings.halt(&said);
     }
     // One document per target: the data models a batch names travel with it, so a module that
     // belongs to another Apifox project never files this one's types in it either.
     let Some((groups, unreadable, ambiguous)) = settings.groups(routes, &answers)? else {
-        return Ok("已取消上传。".to_string());
+        return settings.halt("已取消上传。");
     };
     let batches: Vec<Batch> = groups
         .into_iter()
@@ -249,7 +336,7 @@ pub fn upload(
     // screen: `R<*>` says the controller never named it, and a count beside 新增 34 reads as a loss.
     told(&batches, |b| &b.built.notes, "类型没能完全展开");
     if task.is_cancelled() || !settings.confirm(title, &batches, skipped, unreadable, &ambiguous)? {
-        return Ok("已取消上传。".to_string());
+        return settings.halt("已取消上传。");
     }
     let total = batches.len();
     let mut done = Outcome::default();
@@ -262,7 +349,7 @@ pub fn upload(
         let outcome = match settings.import_once(&batch.built.doc, &batch.target) {
             Ok(outcome) => outcome,
             // The host drops an in-flight request once the task's cancel button is pressed.
-            Err(Error::Cancelled) => return Ok("已取消上传。".to_string()),
+            Err(Error::Cancelled) => return settings.halt("已取消上传。"),
             Err(error) => {
                 let which = if total > 1 {
                     format!("第 {} 批（{}）", index + 1, batch.label)
@@ -329,12 +416,15 @@ fn told(batches: &[Batch], which: fn(&Batch) -> &Vec<String>, why: &str) -> usiz
 
 /// Stops before anything is built when the token is not there to send. A capability the user never
 /// granted reads exactly like an empty token, and the plugin cannot tell the two apart; the page
-/// this opens holds both the field and the switches.
-fn ensure_token() -> Result<(), Error> {
+/// this opens holds both the field and the switches — which is only worth opening for someone who is
+/// looking at the window, so a headless run says the same thing in its answer instead.
+fn ensure_token(mode: Mode) -> Result<(), Error> {
     if host::secret_is_set(TOKEN) {
         return Ok(());
     }
-    let _ = host::open_permissions();
+    if mode == Mode::Live {
+        let _ = host::open_permissions();
+    }
     Err(Error::Invalid(format!(
         "还没有拿到 Apifox 访问令牌：在刚打开的 code2api 插件页里填写 {TOKEN}，并允许使用钥匙串"
     )))
@@ -343,8 +433,8 @@ fn ensure_token() -> Result<(), Error> {
 /// Checks the token the way the command means: is it accepted, and can this project's
 /// Apifox project be reached with it? Two small reads, and nothing is written either way.
 pub fn check(scope: &str) -> Result<String, Error> {
-    ensure_token()?;
-    let settings = Settings::read(scope)?;
+    ensure_token(Mode::Live)?;
+    let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
     let me = settings.get("/api/v1/current-user", None)?;
     let named = ["name", "nickname"]
@@ -377,8 +467,8 @@ pub fn check(scope: &str) -> Result<String, Error> {
 
 /// Which Apifox project this workspace uploads to.
 pub fn choose_project(scope: &str) -> Result<String, Error> {
-    ensure_token()?;
-    let settings = Settings::read(scope)?;
+    ensure_token(Mode::Live)?;
+    let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
     let before = settings.chosen();
     let chosen = settings.pick_project(before.as_deref())?;
@@ -415,7 +505,7 @@ pub fn complete(scope: &str, map: &mut Mapping) -> Result<Vec<String>, Error> {
     if !host::secret_is_set(TOKEN) {
         return Ok(vec!["没有 Apifox 令牌：名字对不出 ID，先按你写的留着".to_string()]);
     }
-    let settings = Settings::read(scope)?;
+    let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
     let mut out = Vec::new();
     let mut top = String::new();
@@ -484,8 +574,8 @@ pub fn complete(scope: &str, map: &mut Mapping) -> Result<Vec<String>, Error> {
 /// already had are then replaced rather than left alone, which is the difference between this and an
 /// upload. `Ok(None)` is a question the person closed.
 pub fn edit_row(scope: &str, map: &mut Mapping, at: usize) -> Result<Option<String>, Error> {
-    ensure_token()?;
-    let settings = Settings::read(scope)?;
+    ensure_token(Mode::Live)?;
+    let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
     if at >= map.rows.len() {
         return Err(Error::Failed("这一行已经不在了：按「重新读取」再看一次".to_string()));
@@ -616,6 +706,11 @@ struct Settings {
     /// Whether this run started from the answers this machine remembered for the same repository:
     /// the go-ahead says so, since answers the person never typed are about to send documents.
     prefilled: Flag<bool>,
+    /// Whether anyone is there to answer. Headless, the three questions below refuse instead of asking.
+    asking: Mode,
+    /// What a headless run refused to ask, in the order it came up: the answer the caller needs, which
+    /// is the list of questions still owed rather than one shared sentence about a cancel.
+    refused: RefCell<Vec<String>>,
     /// This token's projects, read once: the file may answer with a name instead of a number, and every
     /// question that reads that answer looks it up in the same list.
     listed: RefCell<Option<Vec<Project>>>,
@@ -624,7 +719,7 @@ struct Settings {
 impl Settings {
     /// Reads the page, then the project's file over it. A file the plugin cannot parse stops the run:
     /// the answers in it would otherwise be overwritten by ones asked again.
-    fn read(scope: &str) -> Result<Self, Error> {
+    fn read(scope: &str, asking: Mode) -> Result<Self, Error> {
         let url = trimmed("baseUrl");
         let private = host::setting_string("server").as_deref() == Some("private");
         let (base, unusable) = match (private, server_of(&url)) {
@@ -660,6 +755,8 @@ impl Settings {
             unwritten: Flag::new(false),
             legacy: Flag::new(legacy),
             prefilled: Flag::new(prefilled),
+            asking,
+            refused: RefCell::new(Vec::new()),
             listed: RefCell::new(None),
         })
     }
@@ -715,7 +812,9 @@ impl Settings {
             }
             Err(error) => {
                 if refused_permission(&error) {
-                    let _ = host::open_permissions();
+                    self.shown(|| {
+                        let _ = host::open_permissions();
+                    });
                 }
                 self.unwritten.set(true);
             }
@@ -723,12 +822,23 @@ impl Settings {
         answered
     }
 
+    /// Points at the page or permission that would unblock this run — worth doing only for someone with
+    /// a window in front of them. Opening one from a headless call answers with an error about the
+    /// missing window, which would bury the thing actually wrong.
+    fn shown(&self, open: impl FnOnce()) {
+        if self.asking == Mode::Live {
+            open();
+        }
+    }
+
     /// Stops before a question is asked when the server the settings name cannot be reached.
     fn usable(&self) -> Result<(), Error> {
         let Some(url) = &self.unusable else {
             return Ok(());
         };
-        let _ = host::open_settings(Some(PAGE));
+        self.shown(|| {
+            let _ = host::open_settings(Some(PAGE));
+        });
         if url.is_empty() {
             return Err(Error::Invalid(
                 "「私有化部署」的服务器地址还没填：填成 https://apifox.example.com".to_string(),
@@ -923,7 +1033,7 @@ impl Settings {
             PickItem::new("rows", &format!("在 {} 里各加一行", mapping::PATH))
                 .description("插件补上空的对应关系行并打开这个文件，本次上传停下"),
         ];
-        Ok(match ask_pick(&format!("{named}还没有对应的 Apifox 模块"), &items)?.as_deref() {
+        Ok(match self.ask_pick(&format!("{named}还没有对应的 Apifox 模块"), &items)?.as_deref() {
             Some("rows") => {
                 self.record(|map| {
                     for module in &loose {
@@ -1018,7 +1128,7 @@ impl Settings {
         if skipped > 0 {
             asked.push_str(&format!("\n{skipped} 个路径含未解析的占位符，这次不会上传。"));
         }
-        ask_confirm("上传到 Apifox", &asked)
+        self.ask_confirm("上传到 Apifox", &asked)
     }
 
     /// Which project to import into: the one this project's file names, else picked from Apifox's list
@@ -1108,7 +1218,7 @@ impl Settings {
             None => "上传到哪个 Apifox 项目".to_string(),
         };
         let items: Vec<PickItem> = listed.iter().map(Project::item).collect();
-        let Some(chosen) = ask_pick(&title, &items)? else {
+        let Some(chosen) = self.ask_pick(&title, &items)? else {
             return Ok(None);
         };
         // The list is the only place the name is read from; writing it beside the id says which
@@ -1127,7 +1237,7 @@ impl Settings {
             Some(id) => format!("，当前是 {id}，回车沿用"),
             None => "，写进对应关系文件，下次不再问".to_string(),
         });
-        let Some(answer) = ask_input(&title, current)? else {
+        let Some(answer) = self.ask_input(&title, current)? else {
             return Ok(None);
         };
         let answer = answer.trim().to_string();
@@ -1186,7 +1296,7 @@ impl Settings {
             .iter()
             .map(|kind| PickItem::new(kind.id(), kind.label()).description(detail(*kind)))
             .collect();
-        let Some(chosen) = ask_pick(title, &items)? else {
+        let Some(chosen) = self.ask_pick(title, &items)? else {
             return Ok(None);
         };
         let Some(chosen) = Decision::from_id(&chosen) else {
@@ -1212,7 +1322,7 @@ impl Settings {
             PickItem::new("KEEP", "不移动").description("接口换了路径也不动它在 Apifox 里的位置"),
             PickItem::new("MOVE", "移动到对应目录").description("随本次导入把它挪到源码里写的那个目录"),
         ];
-        let Some(chosen) = ask_pick("接口位置改变时", &items)? else {
+        let Some(chosen) = self.ask_pick("接口位置改变时", &items)? else {
             return Ok(None);
         };
         self.record(|map| map.moved = chosen.clone());
@@ -1226,7 +1336,9 @@ impl Settings {
             Ok(response) => Outcome::read(&response, self, &target.place.project),
             // The network capability is optional: show where to allow it rather than a bare denial.
             Err(Error::Denied(_)) => {
-                let _ = host::open_permissions();
+                self.shown(|| {
+                    let _ = host::open_permissions();
+                });
                 Err(Error::Failed(format!("没有访问 {} 的权限：在刚打开的权限页里允许后重试", host_of(&self.base))))
             }
             Err(error) => Err(error),
@@ -1675,7 +1787,9 @@ impl<'a> Lists<'a> {
         };
         if modules.len() > 1 {
             let items = modules.iter().map(Named::item).collect::<Vec<_>>();
-            let Some(chosen) = ask_pick(&format!("{asked}哪个 Apifox 模块"), &items)? else { return Ok(None) };
+            let Some(chosen) = self.settings.ask_pick(&format!("{asked}哪个 Apifox 模块"), &items)? else {
+                return Ok(None);
+            };
             let (id, name) = chosen.parse::<u64>().ok().map(|id| (id, name_of(&modules, id))).unwrap_or_default();
             place.module = Some(id);
             place.named.module = name;
@@ -1709,7 +1823,9 @@ impl<'a> Lists<'a> {
         if branches.len() > 1 {
             let mut items = vec![PickItem::new(ROOT, "主分支").description("接口进项目的正式分支")];
             items.extend(branches.iter().map(Named::item));
-            let Some(chosen) = ask_pick(&format!("{asked}哪个分支"), &items)? else { return Ok(None) };
+            let Some(chosen) = self.settings.ask_pick(&format!("{asked}哪个分支"), &items)? else {
+                return Ok(None);
+            };
             if chosen != ROOT {
                 let (id, name) = chosen.parse::<u64>().ok().map(|id| (id, name_of(&branches, id))).unwrap_or_default();
                 place.branch = Some(id);
@@ -1750,12 +1866,12 @@ impl<'a> Lists<'a> {
             });
         let mut items: Vec<PickItem> = if models { vec![root, fresh] } else { vec![fresh, root] };
         items.extend(rows.iter().map(Folder::item));
-        let Some(chosen) = ask_pick(title, &items)? else { return Ok(None) };
+        let Some(chosen) = self.settings.ask_pick(title, &items)? else { return Ok(None) };
         if chosen == ROOT {
             return Ok(Some((None, String::new(), String::new())));
         }
         if chosen == FRESH {
-            let Some(name) = ask_input(
+            let Some(name) = self.settings.ask_input(
                 if models {
                     "新目录叫什么（这批数据模型都放进去）"
                 } else {
@@ -1772,7 +1888,7 @@ impl<'a> Lists<'a> {
             }
             let mut parents = vec![PickItem::new(ROOT, "建在项目根下")];
             parents.extend(rows.iter().map(Folder::item));
-            let Some(parent) = ask_pick(&format!("「{name}」建在哪个目录下"), &parents)? else {
+            let Some(parent) = self.settings.ask_pick(&format!("「{name}」建在哪个目录下"), &parents)? else {
                 return Ok(None);
             };
             let found = (parent != ROOT).then(|| rows.iter().find(|folder| folder.id.to_string() == parent)).flatten();
@@ -1792,39 +1908,81 @@ impl<'a> Lists<'a> {
     }
 }
 
+/// The three questions an upload asks, and what becomes of one nobody is there to answer.
+///
 /// A question the host closed under the plugin — the task's cancel button pressed, the window gone,
 /// the call's budget spent — is the same stop as the person pressing 取消: nobody was refused and
 /// nothing reached Apifox, so the upload ends with the line that says it stopped rather than a
-/// failure reading `cancelled`, which sounds like the server turned it down.
-fn ask_pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
-    match host::pick(title, items) {
-        Err(Error::Cancelled) => {
-            closed(title);
-            Ok(None)
+/// failure reading `cancelled`, which sounds like the server turned it down. Headless, the same
+/// `None` says something else: no one was asked at all. [`Settings::halt`] turns that difference into
+/// the answer the caller needs, which is the list of questions owed, so an agent stops saying
+/// 「上传被取消」 over a run that never reached a dialog.
+impl Settings {
+    fn ask_pick(&self, title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
+        if self.asking == Mode::Headless {
+            return Ok(self.owed(title));
         }
-        answer => answer,
+        match host::pick(title, items) {
+            Err(Error::Cancelled) => {
+                closed(title);
+                Ok(None)
+            }
+            answer => answer,
+        }
     }
-}
 
-/// [`ask_pick`] for the questions answered by typing.
-fn ask_input(title: &str, current: Option<&str>) -> Result<Option<String>, Error> {
-    match host::input(title, current) {
-        Err(Error::Cancelled) => {
-            closed(title);
-            Ok(None)
+    /// [`Settings::ask_pick`] for the questions answered by typing.
+    fn ask_input(&self, title: &str, current: Option<&str>) -> Result<Option<String>, Error> {
+        if self.asking == Mode::Headless {
+            return Ok(self.owed(title));
         }
-        answer => answer,
+        match host::input(title, current) {
+            Err(Error::Cancelled) => {
+                closed(title);
+                Ok(None)
+            }
+            answer => answer,
+        }
     }
-}
 
-/// [`ask_pick`] for the go-ahead, where the answer is a yes or a no.
-fn ask_confirm(title: &str, body: &str) -> Result<bool, Error> {
-    match host::confirm(title, body) {
-        Err(Error::Cancelled) => {
-            closed(title);
-            Ok(false)
+    /// [`Settings::ask_pick`] for the go-ahead, where the answer is a yes or a no. Headless says yes:
+    /// the caller named the paths to send, and the host put its own confirmation of this write in
+    /// front of the user before letting the call through at all.
+    fn ask_confirm(&self, title: &str, body: &str) -> Result<bool, Error> {
+        if self.asking == Mode::Headless {
+            return Ok(true);
         }
-        answer => answer,
+        match host::confirm(title, body) {
+            Err(Error::Cancelled) => {
+                closed(title);
+                Ok(false)
+            }
+            answer => answer,
+        }
+    }
+
+    /// Notes a question a headless run would not ask, and answers with the `None` every asking site
+    /// already stops on — so refusing costs no new control flow anywhere above here.
+    fn owed(&self, title: &str) -> Option<String> {
+        self.refused.borrow_mut().push(title.to_string());
+        host::log(LogLevel::Warn, &format!("code2api: 无人可问，跳过「{title}」"));
+        None
+    }
+
+    /// How a run that stopped on a question answers. Asked live, `said` is the truth: the person
+    /// dismissed it and nothing was sent. Refused headless, the list of them is what to hand back —
+    /// an upload that reports 已取消 while nobody was asked teaches the caller to retry a run that
+    /// will stop in the same place.
+    fn halt(&self, said: &str) -> Result<String, Error> {
+        let owed = self.refused.borrow();
+        if owed.is_empty() {
+            return Ok(said.to_string());
+        }
+        let named = owed.iter().map(|title| format!("「{title}」")).collect::<Vec<_>>().join("、");
+        Err(Error::Failed(format!(
+            "无头上传停在没有人答过的问题上：{named}。在 {} 里写上对应的去处，或先在 IDE 里手动传一次。",
+            mapping::PATH
+        )))
     }
 }
 

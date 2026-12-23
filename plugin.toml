@@ -148,6 +148,25 @@ title = "导入结果"
 location = "bottom"
 group = "code2api"
 
+# What an AI calls while it finishes a round that changed the contract: read what the project serves,
+# then send the paths it just named. Neither tool asks anyone anything — a call from outside the window
+# has no dialog to put a question in — so an answer this project never gave stops the run by name
+# instead of guessing a destination. `destructive` is what makes the IDE ask once, in its own window,
+# before a byte leaves it; see docs/agent-rules.md for the rule that reminds an agent to call these.
+[[contributes.mcpTools]]
+name = "list_endpoints"
+description = "列出当前工程源码里的 HTTP 接口（Spring 与 JAX-RS 都读），用来把契约变更清单里的路径抄成源码里的真实写法。入参 filter 是路径、类名或方法名里的一段（大小写不敏感）；不给就只回接口总数和 missing。答的是 JSON：endpoints[] 含 method、path、module、handler、file、line，target 是按 .openidea/code2api.toml 推算的落点而不是传过的凭据；missing 列出还没有去处的模块。不联网，不要令牌。"
+inputSchema = "mcp/list-endpoints.schema.json"
+readOnly = true
+destructive = false
+
+[[contributes.mcpTools]]
+name = "upload_apifox"
+description = "把点名的那几条接口的 OpenAPI 文档上传到 Apifox。paths 必须是 \"METHOD /path\" 的列表，先用 list_endpoints 抄准；任一条在源码里对不上就整批不发，回 unmatched 和相近的写法。上传的去处只认 .openidea/code2api.toml 与设置页里已经答过的，缺答案会整批停在 missing——绝不替你编 Apifox 项目 ID 或目录名。答的是 JSON：sent、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。"
+inputSchema = "mcp/upload-apifox.schema.json"
+readOnly = false
+destructive = true
+
 [[contributes.menus]]
 menu = "tools"
 command = "targets"

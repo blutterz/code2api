@@ -19,15 +19,21 @@
 //! and the error it said, which the summary line flattens and drops.
 //! `state` is the host end of it: the same scan read through the IDE's file APIs, and the rows the
 //! Endpoints panel shows.
+//! `agent` is the same scan and the same upload answered to a model instead of a person: the two MCP
+//! tools that let an AI finish a round by sending what it just changed, with no window to ask in.
 //!
 //! The findings go where the IDE already looks for them: `[[contributes.endpoints]]` fills its
 //! Endpoints panel, Search Everywhere and `.http` completion, and the `scan` command answers with
 //! what the project serves. The `upload` command takes a controller or a package from the context
 //! menu to an Apifox project; the `export` one writes that project's document to an `openapi.json`
-//! instead, for whoever does not upload at all. `project`, `check`, `mapping`, `targets` and
+//! instead, for whoever does not upload at all. `blutterz_code2api__list_endpoints` and
+//! `blutterz_code2api__upload_apifox` answer the same two things to a model driving the round: JSON, and
+//! a stop on the answers nobody has given instead of a question nobody is there to hear.
+//! `project`, `check`, `mapping`, `targets` and
 //! `forget` are the settings page's buttons: which Apifox project this one uploads to, whether the
 //! token works, the file the answers are in, the table over it, and clearing them all.
 
+mod agent;
 pub mod apifox;
 pub mod config;
 pub mod export;
@@ -42,10 +48,12 @@ pub mod schema;
 mod state;
 pub mod view;
 
+use apifox::Outcome;
 use mapping::Mapping;
 use openidea_plugin::endpoints::{Endpoint, EndpointsProvider};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, NotificationLevel, Plugin, host, register_plugin};
+use route::Route;
 use state::{Host, Report};
 
 /// The plugin: the two host surfaces, over one scan. It caches nothing — the host keeps the route
@@ -74,6 +82,48 @@ impl Code2Api {
         let report = host.report();
         Ok((host, report))
     }
+
+    /// What an upload or an export is asked over: the selected files, or the one under the editor when
+    /// the menu came from there and carried no selection.
+    fn aimed(ctx: &Invocation) -> Vec<String> {
+        let mut selected = ctx.selected_paths();
+        if selected.is_empty()
+            && let Some(editor) = ctx.editor()
+        {
+            selected.push(editor.path());
+        }
+        selected
+    }
+
+    /// One upload over `routes`, for the command and for the agent's tool alike: the document is built
+    /// inside it, after the settings' folder is known, from the project this scan already parsed.
+    /// `headless` is the agent's path, where nobody is asked.
+    /// `told` hears each batch as it answers, and the rows land before the complaint goes out either
+    /// way: the batches that answered are worth reading even when the next one did not.
+    fn uploaded(
+        &mut self,
+        host: &Host,
+        report: &mut Report,
+        routes: &[Route],
+        headless: bool,
+        told: &mut dyn FnMut(&str, &Outcome),
+    ) -> Result<String, Error> {
+        let name = host.name().to_string();
+        let scope = host.scope().to_string();
+        let mut rows: Vec<results::Entry> = Vec::new();
+        let mut build = |list: &[Route], under: &str, models: &str| report.document(list, &name, under, models);
+        let mut kept = |label: &str, outcome: &Outcome| {
+            rows.push(results::Entry { label: label.to_string(), outcome: outcome.clone() });
+            told(label, outcome);
+        };
+        let line = match headless {
+            true => apifox::upload_headless(&scope, routes, &name, &mut build, &mut kept),
+            false => apifox::upload(&scope, routes, &name, &mut build, &mut kept),
+        };
+        self.results.keep(rows);
+        host::refresh_view(results::ID);
+        line
+    }
 }
 
 impl Plugin for Code2Api {
@@ -82,43 +132,12 @@ impl Plugin for Code2Api {
             "scan" => Self::report(ctx)?.1.summary(),
             "upload" => {
                 let (host, mut report) = Self::report(ctx)?;
-                let mut selected = ctx.selected_paths();
-                if selected.is_empty() {
-                    // The editor's right-click menu runs on the focused file and carries no selection.
-                    if let Some(editor) = ctx.editor() {
-                        selected.push(editor.path());
-                    }
-                }
-                let routes = host.scoped(&report.routes, &selected);
-                let name = host.name().to_string();
-                let scope = host.scope().to_string();
-                // The document is built inside the upload, after the settings' folder is known, from
-                // the project this scan already parsed.
-                let mut rows: Vec<results::Entry> = Vec::new();
-                let line = apifox::upload(
-                    &scope,
-                    &routes,
-                    &name,
-                    &mut |list, under, models| report.document(list, &name, under, models),
-                    &mut |label, outcome| {
-                        rows.push(results::Entry { label: label.to_string(), outcome: outcome.clone() })
-                    },
-                );
-                // The batches that answered are worth reading even when the next one did not, so the
-                // rows land before the complaint goes out.
-                self.results.keep(rows);
-                host::refresh_view(results::ID);
-                line?
+                let routes = host.scoped(&report.routes, &Self::aimed(ctx));
+                self.uploaded(&host, &mut report, &routes, false, &mut |_, _| {})?
             }
             "export" => {
                 let (host, mut report) = Self::report(ctx)?;
-                let mut selected = ctx.selected_paths();
-                if selected.is_empty()
-                    && let Some(editor) = ctx.editor()
-                {
-                    selected.push(editor.path());
-                }
-                let routes = host.scoped(&report.routes, &selected);
+                let routes = host.scoped(&report.routes, &Self::aimed(ctx));
                 let name = host.name().to_string();
                 export::run(&host, &mut report, &routes, &name)?
             }
@@ -229,4 +248,4 @@ impl EndpointsProvider for Code2Api {
     }
 }
 
-register_plugin!(Code2Api, endpoints, views);
+register_plugin!(Code2Api, endpoints, views, mcp);

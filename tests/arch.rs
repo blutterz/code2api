@@ -63,7 +63,20 @@ fn only_the_host_end_needs_the_ide() {
     // two host calls `mapping` makes, for whoever wants the document without an Apifox project.
     // `results.rs` is the seventh: the other table is a surface too, so it renders the rows an upload
     // handed it — and reads nothing, since the counters came out of Apifox's answer.
-    let host_end = ["apifox.rs", "export.rs", "lib.rs", "mapping.rs", "remote.rs", "results.rs", "state.rs", "view.rs"];
+    // `agent.rs` is the eighth: the two tools an AI calls are a surface of the IDE as well, and the
+    // upload they run is the one `apifox` already owns — asked through the project's own answers, since
+    // a call from outside the window has no dialog to put a question in.
+    let host_end = [
+        "agent.rs",
+        "apifox.rs",
+        "export.rs",
+        "lib.rs",
+        "mapping.rs",
+        "remote.rs",
+        "results.rs",
+        "state.rs",
+        "view.rs",
+    ];
     let mut talking = files("")
         .into_iter()
         .filter(|(_, text)| text.contains("openidea_plugin"))
