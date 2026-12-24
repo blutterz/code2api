@@ -747,6 +747,19 @@ fn an_import_that_changed_nothing_says_so() {
     assert_eq!(send(&routes(), "shop").unwrap(), "Apifox 里的接口和数据模型没有变化：已与本次上传一致");
 }
 
+/// 没有变化 covers both kinds, so it is only true when both came back empty: a round that left every
+/// interface alone and rewrote three data models changed the project, and saying otherwise is how a
+/// person stops reading the balloon.
+#[test]
+fn a_run_that_only_touched_the_models_does_not_say_nothing_changed() {
+    let mock = configured(
+        &[Some(PROJECT), Some(GO)],
+        &[("overwrite", "\"AUTO_MERGE\""), ("schemaOverwrite", "\"AUTO_MERGE\"")],
+    );
+    replies_with(&mock, tallied([0, 0, 0, 0], [0, 3, 0, 0], json!([])));
+    assert_eq!(send(&routes(), "shop").unwrap(), "接口 新增 0、更新 0、跳过 0；数据模型 新增 0、更新 3、跳过 0");
+}
+
 /// The four lists a target is picked from, answered as Apifox answers them. The interface tree is
 /// nested, since that is how the folder call returns it; the model tree has two roots, so a pick of
 /// one of them cannot be confused with the other.

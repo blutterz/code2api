@@ -90,15 +90,23 @@ impl Outcome {
         out
     }
 
-    /// Whether the import touched anything at all.
+    /// Whether the import answered anything at all: every counter Apifox filled in. Reading it as
+    /// 「没有变化」 is a claim about the project, not about this run's failures, so it only holds when
+    /// the models and the directories it made are counted as well — a round that changed three data
+    /// models, or lost one folder, did not leave the project as it found it.
     fn changed(&self) -> u32 {
         self.created
             + self.updated
             + self.ignored
             + self.failed
+            + self.models_created
+            + self.models_updated
+            + self.models_ignored
             + self.models_failed
             + self.folders_created
+            + self.folders_failed
             + self.model_folders_created
+            + self.model_folders_failed
     }
 
     /// Whether the line may be read as a success.
