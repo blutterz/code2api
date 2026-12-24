@@ -1,7 +1,6 @@
 {
-  "title": "把点名的几条接口上传到 Apifox",
+  "title": "把这一轮动过的接口上传到 Apifox",
   "type": "object",
-  "required": ["paths"],
   "properties": {
     "paths": {
       "type": "array",
@@ -13,8 +12,29 @@
         "maxLength": 512,
         "description": "一条接口，写成 \"METHOD /path\"，照 list_endpoints 抄准。只给路径就是这条路径下的所有方法。"
       },
-      "description": "这一轮真的改过的接口。任一条在源码里对不上，整批都不发。"
+      "description": "你点名的接口。任一条在源码里对不上，整批都不发。"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "description": "一个源文件或目录，工程相对路径（绝对路径也认）；目录表示它下面的全部。"
+      },
+      "description": "这一轮改过的文件。接口由插件从这些文件里读出来，你不用记方法名也没有抄错的可能；文件里没有接口会回在 silent 里，工程里没有的名字回在 unknown 里。"
+    },
+    "changed": {
+      "type": "boolean",
+      "description": "true 就把这一轮交给仓库圈：git 未提交的改动，加上上次提交之后写过时间的源文件。刚新建、还没 git add 的文件走这一路或 files。圈出多少条看 circle.endpoints，每条的由来在 sent[].why；超过 60 条不发，那是仓库里攒着的活儿，改用 paths 或 files 点名这一轮。"
     }
   },
+  "anyOf": [
+    { "required": ["paths"] },
+    { "required": ["files"] },
+    { "required": ["changed"] }
+  ],
   "additionalProperties": false
 }

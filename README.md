@@ -12,8 +12,10 @@ MCP 工具，`list_endpoints` 和 `upload_apifox`。
 值得用它的几件事：
 
 - **AI 收官时自己传**：agent 先调 `list_endpoints` 把源码里的真实 `METHOD /path` 抄准，再调
-  `upload_apifox` 只传它点名的那几条。两条工具都不弹问题：路径对不上就整批不发并回相近的写法，
-  没答过的去处整批停下并说出缺哪一行——绝不替你编 Apifox 项目 ID 或目录名。上传那条标了
+  `upload_apifox` 只传它点名的那几条。不想让模型报路径也行：给它 `files`（这一轮改了哪些文件）或
+  `changed`（按 git 未提交和上次提交之后的文件时间圈），接口就从源码里读出来，抄错的机会没有了。
+  两条工具都不弹问题：路径对不上、圈到的与点名的没有交集，就整批不发并说清为什么；
+  没答过的去处整批停下并说出缺哪一行，绝不替你编 Apifox 项目 ID 或目录名。上传那条标了
   destructive，IDE 会先在自己的窗口里问一次。IDE 里的 agent 装好就认得，IDE 外面的连
   `openidea --mcp-stdio` 也能用（前提：OpenIDEA 开着、工程开在窗口里、Settings › Agents ›
   MCP Server 打开）；贴给 AI 的规则模板在 [docs/agent-rules.md](docs/agent-rules.md)。
@@ -136,8 +138,10 @@ cargo run --example routes -- samples/demo-api
 - **设置三页**：上传到 Apifox、内置规则、自定义规则。同样的项也都做成命令，命令面板搜 `code2api`
   或从工具菜单进，任何窗口都有效。
 - **让 AI 收官时自己传**：两条 MCP 工具——`list_endpoints` 把源码里的真实 `METHOD /path` 抄给模型，
-  `upload_apifox` 只传它点名的那几条。工具不会弹问题，也没答过的去处就整批停下并说出缺哪一行，
-  绝不替你编 Apifox 项目 ID。IDE 里的 agent 装好就认得，IDE 外面的连 `openidea --mcp-stdio` 也能用
+  `upload_apifox` 只传这一轮的。这一轮是哪几条，可以由模型点名（`paths`），也可以让它报文件名
+  （`files`）或干脆交给仓库圈（`changed`），接口由插件从源码里读。工具不会弹问题，路径对不上、
+  圈到的与点名的没有交集、没答过的去处，都是整批停下并说出缺哪一行，绝不替你编 Apifox 项目 ID。
+  IDE 里的 agent 装好就认得，IDE 外面的连 `openidea --mcp-stdio` 也能用
   （要 OpenIDEA 开着、工程开在窗口里、MCP Server 开关打开）；贴给 AI 的规则在 [docs/agent-rules.md](docs/agent-rules.md)。
 
 ## 怎么用

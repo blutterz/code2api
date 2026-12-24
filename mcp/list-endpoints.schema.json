@@ -7,6 +7,22 @@
       "minLength": 1,
       "maxLength": 200,
       "description": "路径、类名或方法名里的一段，大小写不敏感。不给就只回计数与还缺的答案。"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "description": "一个源文件或目录，工程相对路径（绝对路径也认）；目录表示它下面的全部。"
+      },
+      "description": "只列这些文件里的接口。和 upload_apifox 的 files 同一套读法，用来先看清要点名的文件里到底有什么。"
+    },
+    "changed": {
+      "type": "boolean",
+      "description": "true 就只列仓库说这一轮动过的那些：git 未提交的改动，加上上次提交之后写过时间的源文件。每行的由来在 why，圈不动的原因（工程不在 git 下、没有提交可对时间）在 circle.said。"
     }
   },
   "additionalProperties": false

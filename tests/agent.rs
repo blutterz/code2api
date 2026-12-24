@@ -1,10 +1,12 @@
 //! The agent's end, driven the way an MCP call reaches it: no window to ask in, nobody to answer, and
 //! the mock host saying what actually left the machine. What a person answers in a dialog, a model has to
-//! have written in `.openidea/code2api.toml` — so these four are about what happens when it is, and when
-//! it is not.
+//! have written in `.openidea/code2api.toml` — so the first half is about what happens when it is, and
+//! when it is not. The second half is about who decides the batch: the agent's own paths, the project's
+//! git, or the two agreeing, and the answer that has to carry the evidence because no dialog shows it.
 
 use code2api::Code2Api;
 use code2api::mapping::PATH;
+use openidea_plugin::CommitInfo;
 use openidea_plugin::HttpResponse;
 use openidea_plugin::McpProvider;
 use openidea_plugin::mock::MockHost;
@@ -39,6 +41,17 @@ const LEAKING: &str = "package com.shop;\n\
          public String charge() { return null; }\n\
      }\n";
 
+/// A second controller in the same module, so a circle that picks one file has an answer that is
+/// visibly about that file rather than about everything nearby.
+const CHANGED: &str = "package com.shop;\n\
+     import org.springframework.web.bind.annotation.*;\n\
+     @RestController\n\
+     @RequestMapping(\"/basic/wallet\")\n\
+     public class WalletController {\n\
+         @GetMapping(\"health\")\n\
+         public String health() { return null; }\n\
+     }\n";
+
 /// Every question an upload asks, answered by the project's own file: the state a first manual upload
 /// leaves behind, which is what an agent drives from.
 const ANSWERED: &str = "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\n\
@@ -63,6 +76,20 @@ fn imported() -> HttpResponse {
         "endpointCreated": 1, "endpointUpdated": 0, "endpointIgnored": 0, "endpointFailed": 0,
     }, "errors": [] } });
     HttpResponse { status: 200, headers: vec![], body: body.to_string().into_bytes() }
+}
+
+/// The last commit, which is what a file's own time is measured against.
+fn commit(when: i64) -> CommitInfo {
+    CommitInfo {
+        id: "abcdef".into(),
+        short_id: "abc".into(),
+        author: "blutter".into(),
+        author_email: "blutter@example.com".into(),
+        date: when,
+        subject: "前一版".into(),
+        body: String::new(),
+        parents: vec![],
+    }
 }
 
 fn call(mock: &MockHost, tool: &str, args: Value) -> Value {
@@ -229,4 +256,186 @@ fn a_document_naming_a_secret_still_stops_a_headless_upload() {
     assert!(stopped.contains("{{secret:"), "said: {stopped}");
     assert_eq!(answer["batches"].as_array().expect("the batch that never sent").len(), 1);
     assert_eq!(sent(&mock), Vec::<String>::new());
+}
+
+/// A file the agent wrote ten minutes ago is invisible to git until someone stages it, which is exactly
+/// why naming the file works: the paths come out of the source, and the agent never has to remember one.
+#[test]
+fn a_named_file_uploads_the_interfaces_the_source_says_it_holds() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(
+        &mock,
+        "upload_apifox",
+        json!({ "files": ["/home/dev/shop/core/src/main/java/com/shop/OperatorController.java"] }),
+    );
+    assert_eq!(
+        answer["sent"],
+        json!([
+            { "method": "POST", "path": "/basic/operator/pageList", "module": "core", "why": "你点名的文件" },
+            { "method": "GET", "path": "/basic/operator/list", "module": "core", "why": "你点名的文件" },
+        ]),
+        "an absolute path is the same file, and both of its handlers came from the source: {answer}"
+    );
+    assert_eq!(answer["circle"]["files"]["named"], json!(1));
+    assert_eq!(answer["circle"]["endpoints"], json!(2));
+    assert_eq!(sent(&mock).len(), 1, "one module, one import");
+}
+
+/// Where the repository can answer, it outranks the agent's own claim: `changed` selects whatever is
+/// uncommitted against HEAD, and says which source placed each row.
+#[test]
+fn an_uncommitted_patch_names_the_paths_the_agent_does_not_have_to_remember() {
+    let mock = ready(&[
+        ("core/src/main/java/com/shop/OperatorController.java", CONTROLLER),
+        ("core/src/main/java/com/shop/WalletController.java", CHANGED),
+    ]);
+    mock.set_vcs_reads(
+        vec![commit(1_700_000_000)],
+        "core/src/main/java/com/shop/OperatorController.java",
+        vec![],
+        Some(
+            "diff --git a/core/src/main/java/com/shop/WalletController.java b/core/src/main/java/com/shop/WalletController.java\n\
+             --- a/core/src/main/java/com/shop/WalletController.java\n\
+             +++ b/core/src/main/java/com/shop/WalletController.java\n\
+             @@ -1,3 +1,3 @@\n"
+                .to_string(),
+        ),
+    );
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "changed": true }));
+    assert_eq!(
+        answer["sent"],
+        json!([{ "method": "GET", "path": "/basic/wallet/health", "module": "core", "why": "git 未提交" }]),
+        "the file git did not name stays home: {answer}"
+    );
+    assert_eq!(answer["circle"]["files"], json!({ "git": 1, "recent": 0, "named": 0 }));
+    assert_eq!(answer["circle"]["said"], json!(null), "nothing about the repository went unread");
+}
+
+/// A project git cannot speak for has no evidence to circle on, and an empty answer would read as "this
+/// round changed nothing". It stops, and says why.
+#[test]
+fn a_project_outside_git_stops_a_circle_rather_than_ansering_nothing() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "changed": true }));
+    assert_eq!(answer["sent"], json!([]));
+    assert_eq!(sent(&mock), Vec::<String>::new());
+    let said = answer["circle"]["said"].as_str().expect("the gap in the evidence is named: {answer}");
+    assert!(said.contains("不在 git 下"), "said: {said}");
+}
+
+/// A file with no interface in it is a normal thing to have edited — a DTO, a service — so it is said
+/// rather than scolded. A name the project does not have at all is said too, and neither one is sent.
+#[test]
+fn a_named_file_with_no_interface_in_it_is_said_and_not_guessed_at() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    mock.add_file("core/src/main/java/com/shop/OrderVO.java", "package com.shop;\npublic class OrderVO {}\n");
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(
+        &mock,
+        "upload_apifox",
+        json!({ "files": ["core/src/main/java/com/shop/OrderVO.java", "core/src/main/java/com/shop/Gone.java"] }),
+    );
+    assert_eq!(answer["sent"], json!([]), "nothing in those files is an interface");
+    assert_eq!(answer["silent"], json!(["core/src/main/java/com/shop/OrderVO.java"]));
+    assert_eq!(answer["unknown"], json!(["core/src/main/java/com/shop/Gone.java"]));
+    assert_eq!(sent(&mock), Vec::<String>::new());
+}
+
+/// Naming paths as well as the round asks both accounts to agree: an interface the source has but this
+/// round never touched is not what the call meant to send.
+#[test]
+fn paths_and_a_circle_have_to_name_the_same_interface() {
+    let mock = ready(&[
+        ("core/src/main/java/com/shop/OperatorController.java", CONTROLLER),
+        ("core/src/main/java/com/shop/WalletController.java", CHANGED),
+    ]);
+    mock.set_vcs_reads(
+        vec![commit(1_700_000_000)],
+        "core/src/main/java/com/shop/WalletController.java",
+        vec![],
+        Some("+++ b/core/src/main/java/com/shop/WalletController.java\n".to_string()),
+    );
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "paths": ["POST /basic/operator/pageList"], "changed": true }));
+    assert_eq!(answer["sent"], json!([]));
+    assert!(answer["hint"].as_str().unwrap_or_default().contains("没有交集"), "said: {answer}");
+    assert_eq!(answer["circle"]["endpoints"], json!(1), "the circle saw the one it had: {answer}");
+    assert_eq!(sent(&mock), Vec::<String>::new());
+
+    let agreed = call(&mock, "upload_apifox", json!({ "paths": ["GET /basic/wallet/health"], "changed": true }));
+    assert_eq!(agreed["sent"].as_array().expect("both agree on this one").len(), 1);
+}
+
+/// A branch left open for two days has forty uncommitted files, which is not one round. Past the
+/// ceiling the call asks for names instead of sending what it found.
+#[test]
+fn a_circle_wider_than_one_round_is_sent_back_to_naming_paths() {
+    let mock = ready(&[]);
+    for index in 0..61 {
+        mock.add_file(
+            &format!("core/src/main/java/com/shop/C{index}.java"),
+            &format!(
+                "package com.shop;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n\
+                 @RequestMapping(\"/c{index}\")\npublic class C{index} {{ @GetMapping(\"x\") public String x() {{ return null; }} }}\n"
+            ),
+        );
+    }
+    mock.set_vcs_reads(
+        vec![commit(1_700_000_000)],
+        "core/src/main/java/com/shop/C0.java",
+        vec![],
+        Some((0..61).map(|index| format!("+++ b/core/src/main/java/com/shop/C{index}.java\n")).collect::<String>()),
+    );
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "changed": true }));
+    assert_eq!(answer["sent"], json!([]));
+    assert_eq!(answer["circle"]["endpoints"], json!(61));
+    assert!(answer["hint"].as_str().unwrap_or_default().contains("超过一次能自动传的"), "said: {answer}");
+    assert_eq!(sent(&mock), Vec::<String>::new(), "the ceiling is checked before a byte goes out");
+}
+
+/// A switch written as a word is a mistake to say back, not a no to read: `changed: "yes"` means the
+/// caller wanted a circle, and answering 一条都没发 would teach it that it did not.
+#[test]
+fn a_switch_written_as_a_word_is_answered_as_a_mistake() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    let said =
+        Code2Api::default().call("upload_apifox", json!({ "changed": "yes" }).to_string().as_str(), &mock.invocation());
+    let error = said.expect_err("a boolean is a boolean: {said}");
+    assert!(error.to_string().contains("要写成 true 或 false"), "said: {error}");
+}
+
+/// The listing narrows the same way the upload does, from the same evidence: an agent can read what a
+/// `changed` call would send before it lets one go.
+#[test]
+fn a_listing_can_ask_the_project_what_this_round_touched() {
+    let mock = ready(&[
+        ("core/src/main/java/com/shop/OperatorController.java", CONTROLLER),
+        ("core/src/main/java/com/shop/WalletController.java", CHANGED),
+    ]);
+    mock.set_vcs_reads(
+        vec![commit(1_700_000_000)],
+        "core/src/main/java/com/shop/OperatorController.java",
+        vec![],
+        Some("+++ b/core/src/main/java/com/shop/WalletController.java\n".to_string()),
+    );
+
+    let answer = call(&mock, "list_endpoints", json!({ "changed": true }));
+    let rows = answer["endpoints"].as_array().expect("the round's own rows: {answer}");
+    assert_eq!(rows.len(), 1, "the file git named, and only it: {answer}");
+    assert_eq!(rows[0]["path"], json!("/basic/wallet/health"));
+    assert_eq!(rows[0]["file"], json!("core/src/main/java/com/shop/WalletController.java"));
+    assert_eq!(rows[0]["why"], json!("git 未提交"), "the row says which source placed it");
+    assert_eq!(answer["counts"], json!({ "matched": 1, "total": 3 }));
+    assert_eq!(answer["circle"]["files"], json!({ "git": 1, "recent": 0, "named": 0 }));
+    assert_eq!(sent(&mock), Vec::<String>::new(), "reading stays reading");
 }

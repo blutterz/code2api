@@ -137,6 +137,24 @@ impl Host {
         self.project.write_file(path, text)
     }
 
+    /// The open project, for the reads that go past a file list: git and what the filesystem knows
+    /// about a path. Needs `vcs.read` for the repository's own answers.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// Whether the scan sees this project-relative path at all, as a file or as a folder holding one.
+    /// A name the project does not have is not a file the round touched, and saying so beats circling
+    /// nothing while agreeing that it looked.
+    pub fn has(&self, relative: &str) -> bool {
+        self.files.iter().any(|(file, _)| {
+            file == relative
+                || (relative.len() < file.len()
+                    && file.starts_with(relative)
+                    && file[relative.len()..].starts_with('/'))
+        })
+    }
+
     /// The routes a right-click covers: one controller's, one package's, or — with nothing selected
     /// — the whole project's. A path is matched as a file or as a directory, whichever it is.
     pub fn scoped(&self, routes: &[Route], selected: &[String]) -> Vec<Route> {
@@ -157,7 +175,7 @@ impl Host {
     }
 
     /// A host path as the scan spells it: relative to the root, with `/`.
-    fn relative(&self, path: &str) -> String {
+    pub(crate) fn relative(&self, path: &str) -> String {
         normalized(path).strip_prefix(&self.root).unwrap_or(path).trim_start_matches('/').to_string()
     }
 
