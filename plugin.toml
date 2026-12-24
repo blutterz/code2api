@@ -1,11 +1,11 @@
 id = "blutterz.code2api"
-name = "code2api"
-version = "0.7.0"
-description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。改完接口的那轮 AI 对话，收尾也能自己传：插件对外开了两条 MCP 工具。"
+name = "API 接口文档 · code2api"
+version = "0.7.1"
+description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 Swagger / OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。改完接口的那轮 AI 对话，收尾也能自己传：插件对外开了两条 MCP 工具。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "改完接口的那轮 AI 对话，现在能自己收尾：插件对外开了两条 MCP 工具，list_endpoints 把源码里的真实 METHOD /path 抄给模型，upload_apifox 只传它点名的那几条。工具不会弹问题——窗口外来的调用没有地方放提问——所以路径在源码里对不上就整批不发并回相近的写法，去处没人答过就整批停下并说出缺的是哪一行，绝不替你编 Apifox 项目 ID 或目录名。上传那条标了 destructive，IDE 会先在自己的窗口里问一次才让字节出门。IDE 里的 agent 装好就认得这两条，IDE 外面的连 openidea --mcp-stdio 也能用；贴给 AI 的规则模板在 docs/agent-rules.md，写明什么时候该调、答回来的是什么。扫描、面板与上传本身没有改动。"
+change-notes = "这版把对应关系表说清楚，也让一个工程能同时挂好几个 Apifox 项目。表的 Project 格不再空着：这一行没写项目就是走文件顶部那个，格子显示的是它实际会去的地方；模块和分支的空格写明「默认模块」「主分支」；接口目录选了项目根目录现在落根节点的真 ID，下次上传一个列表都不用重拉。一个模块也能绑到别的 Apifox 项目：表里点「编辑这一行」，第一问就是这个令牌能连到的项目列表（不再是只能手填 ID），换过项目后这一行的模块、接口目录、数据模型目录、分支都从那个项目的列表里重新挑；绑不同项目的模块拆成几批，各发各的。数据模型目录答「不分目录」仍然不落 ID——模型树的顶层没有根节点，落任何一个真目录都等于替你换了去处，所以这种答法下次会再问一遍。扫描、模型展开与导出没有改动。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -155,14 +155,14 @@ group = "code2api"
 # before a byte leaves it; see docs/agent-rules.md for the rule that reminds an agent to call these.
 [[contributes.mcpTools]]
 name = "list_endpoints"
-description = "列出当前工程源码里的 HTTP 接口（Spring 与 JAX-RS 都读），用来把契约变更清单里的路径抄成源码里的真实写法。入参 filter 是路径、类名或方法名里的一段（大小写不敏感）；不给就只回接口总数和 missing。答的是 JSON：endpoints[] 含 method、path、module、handler、file、line，target 是按 .openidea/code2api.toml 推算的落点而不是传过的凭据；missing 列出还没有去处的模块。不联网，不要令牌。"
+description = "列出当前工程源码里的 HTTP 接口（Spring 与 JAX-RS 都读），用来把契约变更清单里的路径抄成源码里的真实写法。入参 filter 是路径、类名或方法名里的一段（大小写不敏感）；不给就只回接口总数和 missing。答的是 JSON：endpoints[] 含 method、path、module、handler、file、line，target 是按 .openidea/code2api.toml 推算的落点而不是传过的凭据（行里写了别的 Apifox 项目就落去那个项目）；missing 列出还没有去处的模块。不联网，不要令牌。"
 inputSchema = "mcp/list-endpoints.schema.json"
 readOnly = true
 destructive = false
 
 [[contributes.mcpTools]]
 name = "upload_apifox"
-description = "把点名的那几条接口的 OpenAPI 文档上传到 Apifox。paths 必须是 \"METHOD /path\" 的列表，先用 list_endpoints 抄准；任一条在源码里对不上就整批不发，回 unmatched 和相近的写法。上传的去处只认 .openidea/code2api.toml 与设置页里已经答过的，缺答案会整批停在 missing——绝不替你编 Apifox 项目 ID 或目录名。答的是 JSON：sent、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。"
+description = "把点名的那几条接口的 OpenAPI 文档上传到 Apifox。paths 必须是 \"METHOD /path\" 的列表，先用 list_endpoints 抄准；任一条在源码里对不上就整批不发，回 unmatched 和相近的写法。上传的去处只认 .openidea/code2api.toml 与设置页里已经答过的（按模块分行，某一行绑了别的项目就发去那个项目），缺答案会整批停在 missing——绝不替你编 Apifox 项目 ID 或目录名。答的是 JSON：sent、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。"
 inputSchema = "mcp/upload-apifox.schema.json"
 readOnly = false
 destructive = true
