@@ -113,10 +113,11 @@ destructive，每次上传 IDE 还会确认一遍要发的那几条路径。这�
 ```
 
 `method` 为 `ANY` 是源码里那条映射本来就不挑动词。`line` 从 1 数，指处理方法的声明。`target` 是按
-`.openidea/code2api.toml` 现成的行**推算**出来的落点，不是已经传过的凭据；`target.project` 是这一行自己
-绑的 Apifox 项目（行里没写才是文件顶部那个，所以不同模块可以落到不同项目）。项目或接口目录还没答过的
-模块没有 `target`，同时会出现在 `missing` 里。`filter` 不给就只回 `counts`、`missing` 和 `note`——整份清单
-951 条没必要一次抄给 AI。命中超过 200 条会截断，并把 `truncated` 置为 `true`。
+`.openidea/code2api.toml` 现成的行**推算**出来的落点，不是已经传过的凭据。只有写了自己那一行的模块才有
+`target`：父模块的行决定它下面的模块传到哪个 Apifox 项目（行里没写才是文件顶部那个，所以不同模块可以落到
+不同项目），但接口目录还得问，所以这种模块没有落点、只会出现在 `missing` 里。`filter` 不给就只回
+`counts`、`missing` 和 `note`——整份清单 951 条没必要一次抄给 AI。命中超过 200 条会截断，并把
+`truncated` 置为 `true`。
 
 ### `blutterz_code2api__upload_apifox`（会写远端）
 
