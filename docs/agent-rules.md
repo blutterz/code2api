@@ -77,8 +77,10 @@ destructive，每次上传 IDE 还会确认一遍要发的那几条路径。这�
 停下规则（工具绝不替你猜，也不弹问题问你）：
 
 - `unmatched` 非空：你写的路径在源码里不存在。**本轮一条都不传**。照每条附的 `near` 候选改正再调一次。
-- `missing` 非空：`.openidea/code2api.toml` 里某个模块的去处还没人答过。**别自己编 Apifox 项目
-  ID 或目录名**，把这段原样报给我，让我在 IDE 里手动传一次或直接改那个文件。
+- `missing` 非空：`.openidea/code2api.toml` 没答完这一批要用的去处，一条都没发。每一样都会点名：
+  Apifox 访问令牌、`project`、`overwrite` / `schema-overwrite` / `moved`，以及还没有属于自己一行的模块
+  （行里的接口目录、数据模型目录、模块、分支）。**别自己编
+  Apifox 项目 ID 或目录名**，把这段原样报给我，让我在 IDE 里手动传一次或直接改那个文件。
 - `stopped` 非空：令牌没设、权限被拒、网络、`{{secret:` 拦下、某批导入失败……先看 `batches` 里的
   `counts.errors`——那是 Apifox 自己回的话。前面已经传成的批次不会回滚，照实说哪几批成了、哪批没成。
 - 硬停（`stopped` 说令牌或权限）就停下，把原因报给我，不要重试。
@@ -111,8 +113,9 @@ destructive，每次上传 IDE 还会确认一遍要发的那几条路径。这�
 ```
 
 `method` 为 `ANY` 是源码里那条映射本来就不挑动词。`line` 从 1 数，指处理方法的声明。`target` 是按
-`.openidea/code2api.toml` 现成的行**推算**出来的落点，不是已经传过的凭据；项目或接口目录还没答过的模块
-没有 `target`，同时会出现在 `missing` 里。`filter` 不给就只回 `counts`、`missing` 和 `note`——整份清单
+`.openidea/code2api.toml` 现成的行**推算**出来的落点，不是已经传过的凭据；`target.project` 是这一行自己
+绑的 Apifox 项目（行里没写才是文件顶部那个，所以不同模块可以落到不同项目）。项目或接口目录还没答过的
+模块没有 `target`，同时会出现在 `missing` 里。`filter` 不给就只回 `counts`、`missing` 和 `note`——整份清单
 951 条没必要一次抄给 AI。命中超过 200 条会截断，并把 `truncated` 置为 `true`。
 
 ### `blutterz_code2api__upload_apifox`（会写远端）
