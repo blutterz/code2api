@@ -294,7 +294,7 @@ fn says(route: &Route) -> String {
 fn landing(map: &Mapping, route: &Route) -> Value {
     let open = Cell::default();
     let (project, folder, models) = match map.row_for(&route.module) {
-        Some(row) => (pick(&row.project, &map.project), &row.folder, &row.schema_folder),
+        Some(row) => (row.project.or_above(&map.project), &row.folder, &row.schema_folder),
         None => (&map.project, &open, &open),
     };
     let mut out = json!({
@@ -318,15 +318,6 @@ fn landing(map: &Mapping, route: &Route) -> Value {
         );
     }
     out
-}
-
-/// A module's own answer, else the one written above it: the file's fallback row names no module, and
-/// the project-level answer sits over all of them.
-fn pick<'a>(own: &'a Cell, fallback: &'a Cell) -> &'a Cell {
-    match own.filled() {
-        true => own,
-        false => fallback,
-    }
 }
 
 fn batch(label: &str, outcome: &Outcome) -> Value {

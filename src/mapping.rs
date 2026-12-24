@@ -31,6 +31,16 @@ impl Cell {
         !self.value.is_empty()
     }
 
+    /// This answer, or the one written above it: the file's answer for everything sits over every row,
+    /// and a row's answer over the module it names. Read it the same way in the table and in the
+    /// agent's list, or a person and a model are shown different files.
+    pub fn or_above<'a>(&'a self, fallback: &'a Self) -> &'a Self {
+        match self.filled() {
+            true => self,
+            false => fallback,
+        }
+    }
+
     pub fn set(&mut self, value: &str, named: &str) {
         self.value = value.to_string();
         self.named = named.to_string();
@@ -336,7 +346,9 @@ const HEADER: &str = concat!(
     "# 按代码模块各来一份（写在下面的 [[module]] 块里，行管着它下面的子模块）：\n",
     "#   module           模块名（如 mall-order、common/common-all）或控制器 Javadoc 里 @module 的名字\n",
     "#   enabled          关掉这一行，这个模块回到上传时问你\n",
-    "#   project、apifox-module、folder（接口目录）、schema-folder（数据模型目录）、branch\n",
+    "#   project          这一行传到另一个 Apifox 项目时写在这里（ID 或名字）；留空跟着上面那格。\n",
+    "#                    写了之后，这一行的目录和分支都去那个项目的列表里对\n",
+    "#   apifox-module、folder（接口目录）、schema-folder（数据模型目录）、branch\n",
     "\n",
 );
 

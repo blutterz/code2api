@@ -124,16 +124,29 @@ pub(crate) fn word(cell: &Cell, bare: bool) -> String {
     }
 }
 
+/// What an unanswered cell still means, said rather than left blank: these two are answers the file
+/// keeps by not writing them, and a blank column reads as a question nobody has answered.
+const DEFAULT_MODULE: &str = "默认模块";
+const MAIN_BRANCH: &str = "主分支";
+
 fn shown(state: &State, map: &Mapping, row: usize, column: Column) -> String {
     let row = &map.rows[row];
     match column {
         Column::Module => row.module.clone(),
         Column::Enabled => switch(row.enabled).to_string(),
-        Column::Project => word(&row.project, state.bare),
-        Column::ApifoxModule => word(&row.apifox_module, state.bare),
+        // A row naming no project uploads to the one the file names — the inheritance the upload reads,
+        // so the column says the project it is actually going to instead of nothing.
+        Column::Project => word(row.project.or_above(&map.project), state.bare),
+        Column::ApifoxModule => match row.apifox_module.filled() {
+            true => word(&row.apifox_module, state.bare),
+            false => DEFAULT_MODULE.to_string(),
+        },
         Column::Endpoint => word(&row.folder, state.bare),
         Column::Schema => word(&row.schema_folder, state.bare),
-        Column::Branch => word(&row.branch, state.bare),
+        Column::Branch => match row.branch.filled() {
+            true => word(&row.branch, state.bare),
+            false => MAIN_BRANCH.to_string(),
+        },
     }
 }
 
@@ -249,11 +262,12 @@ fn status(state: &State, map: &Mapping) -> String {
     out
 }
 
-/// One row's answers as the file keeps them, for the line below the table.
+/// One row's answers as the file keeps them, for the line below the table. The project is said as the
+/// upload reads it, since a row that names none is not going nowhere.
 fn ids(map: &Mapping, at: usize) -> String {
     let row = &map.rows[at];
     [
-        ("项目", &row.project),
+        ("项目", row.project.or_above(&map.project)),
         ("模块", &row.apifox_module),
         ("接口", &row.folder),
         ("模型", &row.schema_folder),
@@ -533,7 +547,22 @@ mod tests {
         let mut map = table();
         assert_eq!(edit(&mut state, &mut map, select), Edit::Redraw);
         let said = status(&state, &map);
-        assert!(said.contains("第 1 行：项目 未填 · 模块 未填 · 接口 7001 · 模型 未填 · 分支 未填"), "{said}");
+        assert!(said.contains("第 1 行：项目 1024 · 模块 未填 · 接口 7001 · 模型 未填 · 分支 未填"), "{said}");
+    }
+
+    /// A row that names no project goes to the one the file names, and two cells answer by staying
+    /// empty. The table used to show four blanks where the upload was going somewhere; `tests/agent.rs`
+    /// says the same words out of the same file, from the other side of the rule.
+    #[test]
+    fn an_inherited_or_implicit_answer_shows_as_the_answer_it_is() {
+        let state = State::default();
+        let map = table();
+        let said = body(&state, &map);
+        assert!(said.contains(r#""宠物店ERP (1024)""#), "{said}");
+        assert!(said.contains(r#""默认模块""#) && said.contains(r#""主分支""#), "{said}");
+        // 只看名称 drops the id and keeps the words, inheritance included.
+        let bare = State { bare: true, ..Default::default() };
+        assert!(body(&bare, &map).contains(r#""宠物店ERP""#), "{}", body(&bare, &map));
     }
 
     #[test]
