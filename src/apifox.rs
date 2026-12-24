@@ -291,7 +291,7 @@ pub fn owed(scope: &str, routes: &[Route]) -> Vec<String> {
         .map(|route| route.module.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|module| !map.rows.iter().any(|row| row.enabled && row.module == *module))
+        .filter(|module| !map.placed(module))
         .collect::<Vec<_>>();
     if !loose.is_empty() {
         let named = loose.iter().map(|module| format!("「{module}」")).collect::<Vec<_>>().join("、");
@@ -915,7 +915,7 @@ impl Settings {
     /// send this module somewhere else. A row covering it from a parent module pins a destination
     /// without claiming to have answered the rest.
     fn answered(&self, module: &str) -> bool {
-        self.map.borrow().rows.iter().any(|row| row.enabled && row.module == module)
+        self.map.borrow().placed(module)
     }
 
     /// Writes where a module goes into its own row, leaving a cell someone filled in alone: the row

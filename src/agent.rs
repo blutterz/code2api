@@ -12,7 +12,7 @@
 //! person reading the same call sees the same words the upload's balloon says.
 
 use crate::apifox::{self, Outcome};
-use crate::mapping::{Cell, Mapping, PATH};
+use crate::mapping::{Mapping, PATH};
 use crate::route::Route;
 use crate::state::{Host, Report};
 use crate::{Code2Api, view};
@@ -290,13 +290,11 @@ fn says(route: &Route) -> String {
 
 /// One endpoint as the checklist reads it: what to write down, where the handler is if anyone wants to
 /// look, and the destination the project's file answers for its module — the words a person reads, not a
-/// record that anything was uploaded. A module nothing places has no `target`, and says so in `missing`.
+/// record that anything was uploaded. A module with no row of its own has no `target` and says so in
+/// `missing`: a parent's row places the parent, and the upload still asks the module below it which
+/// directory it wants. Only its own project is inherited, which is why a row may bind a subtree to
+/// another Apifox project without answering for where inside it the interfaces land.
 fn landing(map: &Mapping, route: &Route) -> Value {
-    let open = Cell::default();
-    let (project, folder, models) = match map.row_for(&route.module) {
-        Some(row) => (row.project.or_above(&map.project), &row.folder, &row.schema_folder),
-        None => (&map.project, &open, &open),
-    };
     let mut out = json!({
         "method": verb(route),
         "path": route.path,
@@ -305,6 +303,10 @@ fn landing(map: &Mapping, route: &Route) -> Value {
         "file": route.file,
         "line": route.line + 1,
     });
+    let Some(row) = map.own_row(&route.module) else {
+        return out;
+    };
+    let (project, folder, models) = (row.project.or_above(&map.project), &row.folder, &row.schema_folder);
     // Only a place that is fully named is worth showing: a project with no directory answered is half an
     // answer, and the upload will say so in `missing` rather than land the batch somewhere unnamed.
     if project.filled() && folder.filled() {

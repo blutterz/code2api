@@ -186,6 +186,37 @@ fn a_listing_names_the_paths_and_the_answers_that_are_still_owed() {
     assert_eq!(placed["endpoints"][0]["target"], json!({ "project": "1024", "folder": "后端", "models": "501" }));
 }
 
+/// A row naming a module places it; a row naming its parent only says which project the subtree is sent
+/// to. The directory questions for the module below still go out, which an upload cannot ask in a call
+/// from outside the window — so the listing owes it the same answer `missing` gives, instead of handing a
+/// model a landing the run would stop for.
+#[test]
+fn a_module_under_a_parent_row_is_asked_for_its_own_directory() {
+    let mock = MockHost::install().with_capabilities(GRANTED);
+    mock.set_project_root(Some(SCOPE));
+    mock.set_secret("apifox_token", "tok-1");
+    mock.add_file(
+        PATH,
+        "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\nmoved = \"KEEP\"\n\n\
+         [[module]]\nmodule = \"common\"\nproject = \"2048\"\nfolder = \"公共\"\nschema-folder = \"501\"\n",
+    );
+    mock.add_file("common/common-all/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+
+    let found = call(&mock, "list_endpoints", json!({ "filter": "pageList" }));
+    assert_eq!(found["endpoints"][0]["module"], json!("common/common-all"));
+    assert!(
+        found["endpoints"][0].get("target").is_none(),
+        "the parent's 公共 is not this module's answer: {}",
+        found["endpoints"][0]
+    );
+    let missing = found["missing"].as_array().expect("what an upload would still ask");
+    assert!(
+        missing.iter().any(|one| one.as_str().unwrap_or_default().contains("「common/common-all」")),
+        "and it is named as owed: {missing:?}"
+    );
+    assert_eq!(sent(&mock), Vec::<String>::new());
+}
+
 /// A document that carries `{{secret:…}` is refused before it leaves, agent or not: the placeholder is
 /// what the IDE fills with the account's real token on the way out.
 #[test]

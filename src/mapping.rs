@@ -130,13 +130,28 @@ impl Mapping {
             || !self.rows.is_empty()
     }
 
-    /// The line of the table that speaks for a module: the most specific enabled row covering it, so
-    /// `common` answers for `common/common-all` until a row names that one.
+    /// The most specific enabled row covering a module: `common` stands for `common/common-all` until a
+    /// row names that one. This is the row that decides where the module is *sent* — its project, and the
+    /// directories a run starts from.
     pub fn row_for(&self, module: &str) -> Option<&Row> {
         self.rows
             .iter()
             .filter(|row| row.enabled && Self::covers(&row.module, module))
             .max_by_key(|row| row.module.chars().count())
+    }
+
+    /// The row naming a module itself, not one covering it from above. Whether an upload has anything to
+    /// ask is decided by this row alone: a parent's row points the subtree at a project and a starting
+    /// directory, and the questions for the module below it still go out. Read it the same in the run,
+    /// in what a headless upload reports as owed, and in the table and the agent's list, or a module is
+    /// shown a destination that the next upload asks about anyway.
+    pub fn own_row(&self, module: &str) -> Option<&Row> {
+        self.rows.iter().find(|row| row.enabled && row.module == module)
+    }
+
+    /// Whether a module has placed itself.
+    pub fn placed(&self, module: &str) -> bool {
+        self.own_row(module).is_some()
     }
 
     /// Whether a row speaks for a module: its own name, or a module above it in the tree. An empty
@@ -428,6 +443,18 @@ mod tests {
         let map = parsed("project = \"a#b\"  # 注释\n");
         assert_eq!(map.project.value, "a#b");
         assert_eq!(map.project.named, "注释");
+    }
+
+    #[test]
+    fn a_covering_row_points_a_module_somewhere_without_placing_it() {
+        let map = parsed("[[module]]\nmodule = \"common\"\nproject = \"2048\"\nfolder = \"公共\"\n");
+        // The project is the parent's to give, and the directory is the module's to choose: `row_for`
+        // finds the row that decides where a batch is sent, `own_row` the one that says nobody needs
+        // to be asked.
+        assert_eq!(map.row_for("common/common-all").unwrap().project.value, "2048");
+        assert!(map.own_row("common/common-all").is_none());
+        assert!(!map.placed("common/common-all"));
+        assert!(map.placed("common"));
     }
 
     #[test]
