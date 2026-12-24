@@ -581,33 +581,15 @@ pub fn edit_row(scope: &str, map: &mut Mapping, at: usize) -> Result<Option<Stri
         return Err(Error::Failed("这一行已经不在了：按「重新读取」再看一次".to_string()));
     }
     let module = map.rows[at].module.clone();
-    // Which Apifox project this row uploads to: its own cell, then the file's answer for everything,
-    // then the same question an upload asks — whose answer belongs to the whole project, so it is
-    // written there rather than copied into the row by hand.
-    let read = [&map.rows[at].project, &map.project].into_iter().find_map(|cell| {
-        settings
-            .project_id(&cell.value)
-            .or_else(|| settings.project_id(&cell.named))
-            .map(|id| (id.clone(), kept(cell, &id)))
-    });
-    let (project, named) = match read {
-        Some(found) => found,
-        None => match settings.pick_project(None)? {
-            Some(id) => {
-                let top = settings.map.borrow();
-                (id.clone(), kept(&top.project, &id))
-            }
-            None => return Ok(None),
-        },
-    };
-    let answers = Answers {
-        project: project.clone(),
-        decision: Decision::from_id(&map.overwrite).unwrap_or(Decision::Merge),
-        schema_decision: Decision::from_id(&map.schema_overwrite).unwrap_or(Decision::Merge),
-        moved: map.moved == "MOVE",
-    };
+    // The first question, because it decides where the other four are read from: a row may bind its
+    // module to another Apifox project than the rest of this one, and its 接口目录 and 分支 are names in
+    // that project's trees. What it says now is named in the question, so keeping it is one Enter.
+    let now = [&map.rows[at].project, &map.project]
+        .into_iter()
+        .find_map(|cell| settings.project_id(&cell.value).or_else(|| settings.project_id(&cell.named)));
+    let Some((project, named)) = settings.ask_project(now.as_deref())? else { return Ok(None) };
     let mut lists = Lists::new(&settings, &project);
-    let from = settings.pinned(&module, &answers, &mut lists);
+    let from = settings.pinned(&module, &mut lists);
     let asked = match module.is_empty() {
         true => "全部模块".to_string(),
         false => module.clone(),
@@ -867,7 +849,10 @@ impl Settings {
                 Some(target) => target.clone(),
                 None => {
                     let known = lists.ambiguous.len();
-                    let place = self.pinned(&route.module, answers, &mut lists);
+                    // The row's own destination first: its 接口目录 and 分支 are names in that project's
+                    // tree, and reading them out of the default one would place the batch elsewhere.
+                    lists.at(&self.bound(&route.module, answers));
+                    let place = self.pinned(&route.module, &mut lists);
                     // A module the project's file has a row of its own for goes where that row
                     // says, even when the row says nothing: that row is the answer 根目录, and
                     // re-asking it would be the cost of an upload that changed nothing. A row whose
@@ -890,14 +875,14 @@ impl Settings {
                                     }
                                 });
                             }
-                            let asked = match lists.asked.clone() {
+                            let asked = match lists.asked.get(&place.project).cloned() {
                                 Some(asked) => asked,
                                 None => match lists.pick(&route.module, &place, false)? {
                                     Some(picked) => picked,
                                     None => return Ok(None),
                                 },
                             };
-                            lists.asked = Some(asked.clone());
+                            lists.asked.insert(place.project.clone(), asked.clone());
                             // Written down as soon as it is given: an upload stopped at the
                             // confirm still leaves its answers for the next one.
                             self.settle(&route.module, &asked);
@@ -935,21 +920,29 @@ impl Settings {
         });
     }
 
-    /// What the project's file pins for a module, over the answers the upload was given. A cell
-    /// written as an id is used as it stands — the comment beside it is the name it was read as — so a
-    /// module that is already placed reads no list at all. A cell written in words is looked up in
-    /// Apifox's tree, which is what lets the file be written without hunting for numbers.
-    fn pinned(&self, module: &str, answers: &Answers, lists: &mut Lists) -> Placement {
-        let mut place = Placement { project: answers.project.clone(), ..Default::default() };
+    /// Which Apifox project one module's row binds it to, and the one the upload was given when no row
+    /// says otherwise. Said as an id: the row may name it in words, which is what Apifox's own list of
+    /// reachable projects answers. Everything this module is asked about is read from that project.
+    fn bound(&self, module: &str, answers: &Answers) -> String {
+        match self.row_for(module).and_then(|row| self.project_id(&row.project.value)) {
+            Some(id) => id,
+            None => answers.project.clone(),
+        }
+    }
+
+    /// What the project's file pins for a module. A cell written as an id is used as it stands — the
+    /// comment beside it is the name it was read as — so a module that is already placed reads no list
+    /// at all. A cell written in words is looked up in Apifox's tree, which is what lets the file be
+    /// written without hunting for numbers — and the tree it is looked up in is the one the lists are
+    /// pointed at, which is [`Self::bound`] for this module, not merely the upload's default.
+    fn pinned(&self, module: &str, lists: &mut Lists) -> Placement {
+        let mut place = Placement { project: lists.project.clone(), ..Default::default() };
         let row = self.row_for(module);
         let number = |cell: &str| looks_like_id(cell.trim()).then(|| cell.trim().parse::<u64>().ok()).flatten();
         let given = |cell: &Cell, which: Which, lists: &mut Lists| match number(&cell.value) {
             Some(id) => Some((id, cell.named.clone())),
             None => lists.resolve(cell.value.trim(), which),
         };
-        if let Some(id) = row.as_ref().and_then(|row| self.project_id(&row.project.value)) {
-            place.project = id;
-        }
         // 接口导入到 is the page's fallback: a row that names a folder wins over it, and it wins
         // over the question — a person who wrote a directory meant that one.
         let folder = row.as_ref().map(|row| row.folder.clone()).unwrap_or_default();
@@ -1150,14 +1143,22 @@ impl Settings {
 
     /// A project id as it should be said to a person: with its name when the file carries one, and
     /// whichever way round the two halves are written — a name belongs to one project, and saying it for
-    /// another would be a lie.
+    /// another would be a lie. A module row's own answer counts as well: a batch bound elsewhere should
+    /// be named in the go-ahead rather than left as a number nobody can check against their account.
     fn project_label(&self, id: &str) -> String {
         let map = self.map.borrow();
-        match &map.project {
-            Cell { value, named } if value == id && !named.trim().is_empty() => format!("「{named}」({id})"),
-            Cell { value, named } if named == id && !value.trim().is_empty() => format!("「{}」({id})", value.trim()),
-            _ => id.to_string(),
-        }
+        let said = |cell: &Cell| {
+            let (value, named) = (cell.value.trim(), cell.named.trim());
+            match (value == id && !named.is_empty(), named == id && !value.is_empty()) {
+                (true, _) => Some(format!("「{named}」({id})")),
+                (_, true) => Some(format!("「{value}」({id})")),
+                _ => None,
+            }
+        };
+        std::iter::once(&map.project)
+            .chain(map.rows.iter().map(|row| &row.project))
+            .find_map(said)
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// Which part of the upload a line speaks for: the modules it carried and the project they
@@ -1199,19 +1200,20 @@ impl Settings {
         true
     }
 
-    /// The list of projects this token reaches, in a quick pick you can type into. The chosen id is
-    /// written to this project's file; `current` is what it named last time, said in the title. A list
+    /// The list of projects this token reaches, in a quick pick you can type into, answered as its id
+    /// and the name Apifox shows for it. `current` is what it named last time, said in the title. A list
     /// that cannot be read leaves the id to type, since an upload should not stop because one small
     /// call failed — except when it failed on a permission, which no typed id can work around.
-    /// `Ok(None)` is a dismissed question, which stops the upload.
-    fn pick_project(&self, current: Option<&str>) -> Result<Option<String>, Error> {
+    /// Writes nothing: whoever asked places the answer, in the file's own row or in a module's.
+    /// `Ok(None)` is a dismissed question, which stops the run.
+    fn ask_project(&self, current: Option<&str>) -> Result<Option<(String, String)>, Error> {
         let listed = match self.list_projects() {
             Ok(rows) => rows,
             Err(error) if refused_permission(&error) => return Err(error),
             Err(_) => Vec::new(),
         };
         if listed.is_empty() {
-            return self.type_project_id(current);
+            return self.ask_project_id(current);
         }
         let title = match current {
             Some(id) => format!("上传到哪个 Apifox 项目（当前 {id}）"),
@@ -1225,13 +1227,12 @@ impl Settings {
         // project an upload is about, where a bare number in the file would not.
         let named =
             listed.iter().find(|row| row.id == chosen).and_then(|row| row.name.as_deref()).unwrap_or_default().trim();
-        let named = named.to_string();
-        self.record(|map| map.project.set(&chosen, &named));
-        Ok(Some(chosen))
+        Ok(Some((chosen, named.to_string())))
     }
 
-    /// The fallback: type an id, as before the list existed. Says why it is asking.
-    fn type_project_id(&self, current: Option<&str>) -> Result<Option<String>, Error> {
+    /// The fallback: type an id, as before the list existed. Says why it is asking. A typed id brings no
+    /// name with it, and an old one would name the wrong project.
+    fn ask_project_id(&self, current: Option<&str>) -> Result<Option<(String, String)>, Error> {
         let mut title = "Apifox 项目 ID（在网页版的项目设置里可以看到）".to_string();
         title.push_str(&match current {
             Some(id) => format!("，当前是 {id}，回车沿用"),
@@ -1244,9 +1245,14 @@ impl Settings {
         if !looks_like_id(&answer) {
             return Err(Error::Invalid(format!("{answer:?} 不是项目 ID：项目 ID 只有数字")));
         }
-        // A typed id says nothing about its name; an old one would name the wrong project.
-        self.record(|map| map.project.set(&answer, ""));
-        Ok(Some(answer))
+        Ok(Some((answer, String::new())))
+    }
+
+    /// The same question, answered for the whole project: written to the file's own row of answers.
+    fn pick_project(&self, current: Option<&str>) -> Result<Option<String>, Error> {
+        let Some((chosen, named)) = self.ask_project(current)? else { return Ok(None) };
+        self.record(|map| map.project.set(&chosen, &named));
+        Ok(Some(chosen))
     }
 
     /// How an endpoint that already exists is treated: the mode the settings name, else the answer
@@ -1569,7 +1575,9 @@ impl Placement {
 fn pin(row: &mut Row, project: &Cell, place: &Placement) {
     let id = |value: Option<u64>, named: &str| value.map(|at| (at.to_string(), named.to_string()));
     if !row.project.filled() && !place.project.is_empty() && place.project != project.value {
-        row.project.set(&place.project, &project.named);
+        // The name the file carries belongs to the project it names, not to this one: a row bound
+        // elsewhere keeps its id and lets the project list say what that id is called.
+        row.project.set(&place.project, "");
     }
     for (target, answer) in [
         (&mut row.apifox_module, id(place.module, &place.named.module)),
@@ -1651,25 +1659,37 @@ impl Target {
 /// id of `None` is the project's root.
 type Picked = (Option<u64>, String, String);
 
-/// The lists an upload picks from, read once per project: three modules asking the same project four
-/// times each would be twelve requests for the same four answers. A list that cannot be read is an
+/// The lists an upload picks from, read once per destination: three modules asking the same project
+/// four times each would be twelve requests for the same four answers. A list that cannot be read is an
 /// empty one — the question is skipped and the go-ahead says what that leaves, instead of stopping an
 /// upload that needs nothing from it.
+///
+/// Per destination rather than per upload, because a row may bind its module to another Apifox project:
+/// reading 接口目录 out of the project the upload defaults to would file that batch in a directory
+/// nobody was ever shown.
 struct Lists<'a> {
     settings: &'a Settings,
+    /// The destination the questions being asked right now belong to.
     project: String,
-    modules: Option<Vec<Named>>,
-    endpoints: Option<Vec<Folder>>,
-    schemas: Option<Vec<Folder>>,
-    branches: Option<Vec<Named>>,
-    /// Where this upload put the first module nobody had placed: a project with one destination
-    /// usually has one, so the next batch does not ask the same four questions again.
-    asked: Option<Placement>,
+    /// Each destination's four lists, read the first time a batch is placed there.
+    trees: BTreeMap<String, Trees>,
+    /// Where this upload put the first module nobody had placed, per destination: a project with one
+    /// destination usually has one, so the next batch does not ask the same four questions again.
+    asked: BTreeMap<String, Placement>,
     /// Whether a list had to be skipped because its call failed.
     partial: bool,
     /// Names the project's file wrote that meet more than one folder of Apifox's tree: which one was
     /// meant is a person's answer, not this code's, so the run asks and says it asked.
     ambiguous: Vec<String>,
+}
+
+/// One Apifox project's four lists. `None` is unread, so a question asked twice reads once.
+#[derive(Default)]
+struct Trees {
+    modules: Option<Vec<Named>>,
+    endpoints: Option<Vec<Folder>>,
+    schemas: Option<Vec<Folder>>,
+    branches: Option<Vec<Named>>,
 }
 
 /// The quick pick's two answers that are not folders of the tree.
@@ -1681,54 +1701,64 @@ impl<'a> Lists<'a> {
         Lists {
             settings,
             project: project.to_string(),
-            modules: None,
-            endpoints: None,
-            schemas: None,
-            branches: None,
-            asked: None,
+            trees: BTreeMap::new(),
+            asked: BTreeMap::new(),
             partial: false,
             ambiguous: Vec::new(),
         }
     }
 
-    fn tried_modules(&mut self) -> Vec<Named> {
-        if self.modules.is_none() {
-            match self.settings.apifox_modules(&self.project) {
-                Ok(rows) => self.modules = Some(rows),
-                Err(_) => self.partial = true,
-            }
+    /// Points the picker at the destination one module's row binds it to.
+    fn at(&mut self, project: &str) -> &mut Self {
+        self.project = project.to_string();
+        self
+    }
+
+    /// One list of the project being asked about, read the first time it is wanted and kept beside it.
+    fn tried<T>(
+        &mut self,
+        have: impl FnOnce(&Trees) -> Option<Vec<T>>,
+        read: impl FnOnce(&'a Settings, &str) -> Result<Vec<T>, Error>,
+        keep: impl FnOnce(&mut Trees, Vec<T>),
+    ) -> Vec<T>
+    where
+        T: Clone,
+    {
+        let project = self.project.clone();
+        if let Some(rows) = self.trees.get(&project).and_then(have) {
+            return rows;
         }
-        self.modules.clone().unwrap_or_default()
+        let rows = match read(self.settings, &project) {
+            Ok(rows) => rows,
+            Err(_) => {
+                self.partial = true;
+                return Vec::new();
+            }
+        };
+        keep(self.trees.entry(project).or_default(), rows.clone());
+        rows
+    }
+
+    fn tried_modules(&mut self) -> Vec<Named> {
+        self.tried(|trees| trees.modules.clone(), Settings::apifox_modules, |trees, rows| trees.modules = Some(rows))
     }
 
     fn tried_endpoints(&mut self) -> Vec<Folder> {
-        if self.endpoints.is_none() {
-            match self.settings.endpoint_folders(&self.project) {
-                Ok(rows) => self.endpoints = Some(rows),
-                Err(_) => self.partial = true,
-            }
-        }
-        self.endpoints.clone().unwrap_or_default()
+        self.tried(
+            |trees| trees.endpoints.clone(),
+            Settings::endpoint_folders,
+            |trees, rows| {
+                trees.endpoints = Some(rows);
+            },
+        )
     }
 
     fn tried_schemas(&mut self) -> Vec<Folder> {
-        if self.schemas.is_none() {
-            match self.settings.schema_folders(&self.project) {
-                Ok(rows) => self.schemas = Some(rows),
-                Err(_) => self.partial = true,
-            }
-        }
-        self.schemas.clone().unwrap_or_default()
+        self.tried(|trees| trees.schemas.clone(), Settings::schema_folders, |trees, rows| trees.schemas = Some(rows))
     }
 
     fn tried_branches(&mut self) -> Vec<Named> {
-        if self.branches.is_none() {
-            match self.settings.branches(&self.project) {
-                Ok(rows) => self.branches = Some(rows),
-                Err(_) => self.partial = true,
-            }
-        }
-        self.branches.clone().unwrap_or_default()
+        self.tried(|trees| trees.branches.clone(), Settings::branches, |trees, rows| trees.branches = Some(rows))
     }
 
     /// A settings cell that names one of the lists: by its id, or by the name the list shows beside
@@ -1777,7 +1807,6 @@ impl<'a> Lists<'a> {
     /// again unless `again` says the point of the questions is to move it. `Ok(None)` is dismissed.
     fn pick(&mut self, module: &str, from: &Placement, again: bool) -> Result<Option<Placement>, Error> {
         let mut place = from.clone();
-        place.project = self.project.clone();
         let modules = self.tried_modules();
         // A route of the project's own folder has no module to name; the batch label calls it 根模块
         // and the question says the same, rather than quoting an empty pair of brackets.
@@ -1868,7 +1897,16 @@ impl<'a> Lists<'a> {
         items.extend(rows.iter().map(Folder::item));
         let Some(chosen) = self.settings.ask_pick(title, &items)? else { return Ok(None) };
         if chosen == ROOT {
-            return Ok(Some((None, String::new(), String::new())));
+            // 接口目录's root is a node of its own, carrying an id: pinning it says what `None` says and
+            // leaves a cell that reads as answered. 数据模型目录 has no such node — its top level is the
+            // folders themselves, so naming one of them would turn 不再分目录 into 放进某个目录. And one
+            // root only: a project carries one per 模块, alike in name, and which one a batch hangs
+            // under follows the 模块 the import goes with.
+            let roots = rows.iter().filter(|folder| !folder.path.contains('/')).collect::<Vec<_>>();
+            return Ok(Some(match (models, roots.len()) {
+                (false, 1) => (Some(roots[0].id), roots[0].path.clone(), String::new()),
+                _ => (None, String::new(), String::new()),
+            }));
         }
         if chosen == FRESH {
             let Some(name) = self.settings.ask_input(

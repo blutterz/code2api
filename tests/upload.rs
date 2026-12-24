@@ -806,6 +806,34 @@ fn the_folder_picked_out_of_apifox_is_the_folder_the_import_names() {
     assert_eq!(options(&again)["targetEndpointFolderId"], json!(7001), "the same place, without asking");
 }
 
+/// 接口目录 answered with 根目录 is an answer worth writing down: that root is a node of Apifox's tree
+/// with an id of its own, so the row carries it and the next upload reads a placement instead of a
+/// blank it has to explain. 数据模型目录 gets no such id — its top level is the folders themselves.
+#[test]
+fn the_endpoint_root_is_remembered_by_its_id() {
+    let mock = answered(&[Some(PROJECT), Some(MERGE), Some(MERGE), Some(&["root"]), Some(&["2185442"]), Some(GO)]);
+    listing(&mock, counters(1, 0, 0, 0, json!([])));
+    send(&routes(), "shop").unwrap();
+
+    let sent = imports(&mock).remove(0);
+    assert_eq!(options(&sent)["targetEndpointFolderId"], json!(6492412), "the tree's one root, by its id");
+    assert_eq!(
+        carried(&sent)["paths"]["/basic/operator/list"]["get"]["x-apifox-folder"],
+        json!("OperatorController"),
+        "and the controllers still hang right under it"
+    );
+    let kept = answers(SCOPE);
+    let row = kept.row_for("core").expect("the module got its own row");
+    assert_eq!((row.folder.value.as_str(), row.folder.named.as_str()), ("6492412", "根目录"));
+
+    // The blank cell meant the same thing; the filled one says it without reading the tree again.
+    mock.answer_next_prompt(Some(&["go"]));
+    let before = mock.requests().len();
+    send(&routes(), "shop").unwrap();
+    assert_eq!(mock.requests().len() - before, 1, "no list is read again: {:?}", urls(&mock));
+    assert_eq!(options(&imports(&mock).pop().unwrap())["targetEndpointFolderId"], json!(6492412));
+}
+
 /// A row of the project's file may say a directory in words: the id is looked up in Apifox's tree, so
 /// nobody has to hunt for numbers to write the file by hand.
 #[test]
@@ -1658,10 +1686,11 @@ fn a_module_or_branch_list_keeps_the_names_worth_reading() {
     assert_eq!(named(&json!({"message": "no data"})).len(), 0, "an unexpected answer is an empty list");
 }
 
-/// 表格那一行不必手敲：「编辑这一行」问的就是上传时那四个问题，答完格子拿到 id 和名字。
+/// 表格那一行不必手敲：「编辑这一行」问的就是上传时那五个问题——先是传到哪个 Apifox 项目，可从
+/// Apifox 的列表里点——答完格子拿到 id 和名字。
 #[test]
 fn a_row_of_the_table_is_filled_by_the_questions_an_upload_asks() {
-    let mock = answered(&[Some(&["7001"]), Some(&["2185442"])]);
+    let mock = answered(&[Some(&["1024"]), Some(&["7001"]), Some(&["2185442"])]);
     wrote(
         &mock,
         "project = \"1024\"               # 宠物店ERP
@@ -1673,6 +1702,7 @@ module = \"core\"
     let mut map = answers(SCOPE);
     let said = edit_row(SCOPE, &mut map, 0).unwrap().expect("both questions were answered");
     let row = &map.rows[0];
+    assert_eq!((row.project.value.as_str(), row.project.named.as_str()), ("1024", "宠物店ERP"));
     assert_eq!(row.folder.value, "7001", "接口目录 by its id, not by a typed path");
     assert_eq!(row.folder.named, "根目录/后端", "and the path Apifox shows beside it");
     assert_eq!(row.schema_folder.value, "2185442");
@@ -1686,7 +1716,7 @@ module = \"core\"
 /// byte-for-byte as it was, since a half-filled row would place the next upload somewhere nobody chose.
 #[test]
 fn closing_the_row_edit_changes_no_answer_at_all() {
-    let mock = answered(&[Some(&["7001"]), None]);
+    let mock = answered(&[Some(&["1024"]), Some(&["7001"]), None]);
     wrote(
         &mock,
         "project = \"1024\"               # 宠物店ERP
@@ -1704,10 +1734,11 @@ folder = \"后端/仓库\"
 }
 
 /// A row that uploads to another Apifox project is asked in that project: its directories are that
-/// project's, and the row keeps the id the name it was written with stands for.
+/// project's, and the row keeps the id the name it was written with stands for. The project question is
+/// asked first and names the row's own answer, so re-picking it is one Enter.
 #[test]
 fn a_row_naming_another_project_is_asked_in_that_project() {
-    let mock = answered(&[Some(&["7001"]), Some(&["2185442"])]);
+    let mock = answered(&[Some(&["2048"]), Some(&["7001"]), Some(&["2185442"])]);
     wrote(
         &mock,
         "project = \"1024\"               # 宠物店ERP
@@ -1719,7 +1750,7 @@ project = \"演示项目\"
     listing(&mock, counters(0, 0, 0, 0, json!([])));
     let mut map = answers(SCOPE);
     edit_row(SCOPE, &mut map, 0).unwrap().expect("answered");
-    assert_eq!(map.rows[0].project.value, "2048", "the name the row carried became its id");
+    assert_eq!((map.rows[0].project.value.as_str(), map.rows[0].project.named.as_str()), ("2048", "演示项目"));
     let asked: Vec<Option<String>> = mock
         .requests()
         .iter()
@@ -1727,4 +1758,86 @@ project = \"演示项目\"
         .map(|request| request.headers.iter().find(|(key, _)| key == "X-Project-Id").map(|(_, value)| value.clone()))
         .collect();
     assert_eq!(asked, vec![Some("2048".to_string())], "the tree of 「演示项目」, not the file's default");
+}
+
+/// A folder tree of its own per Apifox project: 后端 has one id in the file's default project and
+/// another in the one a row binds its module to, so reading the wrong tree shows up in what is sent.
+fn trees(mock: &MockHost, import: HttpResponse) {
+    let fixed = [
+        ("/api/v1/user-projects", LIST.to_string()),
+        ("/modules", ONE_MODULE.to_string()),
+        ("/sprint-branches", MAIN_ONLY.to_string()),
+    ];
+    mock.on_fetch(move |request| {
+        if request.url.contains("import-openapi") {
+            return Ok(import.clone());
+        }
+        for (part, body) in &fixed {
+            if request.url.contains(part) {
+                return Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() });
+            }
+        }
+        let elsewhere =
+            request.headers.iter().find(|(key, _)| key == "X-Project-Id").is_some_and(|(_, value)| value == "2048");
+        let body = match (request.url.contains("api-detail-folders"), elsewhere) {
+            (true, true) => r#"{"data":[{"id":6492412,"name":"根目录","children":[{"id":8001,"name":"后端"}]}]}"#,
+            (true, false) => ENDPOINTS,
+            (false, true) => r#"{"data":[{"id":8100,"name":"模型"}]}"#,
+            (false, false) => MODELS,
+        };
+        Ok(HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() })
+    });
+}
+
+/// The upload reads a row's directory names out of the tree of the project that row points at. Both
+/// projects call the folder 后端; only one of them has it as 7001, and sending that id to the other
+/// would file the batch in a directory nobody was ever shown.
+#[test]
+fn a_row_bound_to_another_project_is_placed_from_that_project_s_tree() {
+    let mock = answered(&[Some(GO)]);
+    wrote(
+        &mock,
+        "project = \"1024\"               # 宠物店ERP\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\
+         \nmoved = \"KEEP\"\n\n[[module]]\nmodule = \"core\"\nproject = \"2048\"               # 演示项目\n\
+         folder = \"后端\"\nschema-folder = \"模型\"\n",
+    );
+    trees(&mock, counters(2, 0, 0, 0, json!([])));
+    let (_, rows) = rows_at(SCOPE, &routes(), "shop");
+
+    let sent = imports(&mock);
+    assert_eq!(sent.len(), 1, "one module, one import");
+    assert_eq!(sent[0].url, "https://api.apifox.com/v1/projects/2048/import-openapi?locale=zh-CN");
+    let body = options(&sent[0]);
+    assert_eq!(body["targetEndpointFolderId"], json!(8001), "「后端」 as 2048 spells it, not the 7001 1024 has");
+    assert_eq!(body["targetSchemaFolderId"], json!(8100), "and its models under 2048's own 模型");
+    // The batch row names the project it actually reached, by the name the row carries beside the id.
+    assert!(rows[0].0.contains("core → 「演示项目」(2048)"), "label: {}", rows[0].0);
+}
+
+/// Two rows, two Apifox projects, one folder name: both trees have a 后端 and they are not the same
+/// folder. Each batch gets the id of the project it is posted to, and the placement the first module's
+/// questions produced is not reused for a module that lands somewhere else.
+#[test]
+fn two_rows_on_two_projects_each_answer_from_their_own_lists() {
+    let mock = answered(&[Some(GO)]);
+    wrote(
+        &mock,
+        "project = \"1024\"               # 宠物店ERP\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\
+         \nmoved = \"KEEP\"\n\n[[module]]\nmodule = \"core\"\nproject = \"2048\"               # 演示项目\n\
+         folder = \"后端\"\n\n[[module]]\nmodule = \"api\"\nfolder = \"后端\"\n",
+    );
+    trees(&mock, counters(1, 0, 0, 0, json!([])));
+    let said = send(&two_routes(), "shop").unwrap();
+
+    let sent = imports(&mock);
+    assert_eq!(sent.len(), 2, "one import per destination");
+    let (there, here) = if sent[0].url.contains("/projects/2048/") { (0, 1) } else { (1, 0) };
+    assert_eq!(options(&sent[there])["targetEndpointFolderId"], json!(8001), "2048's 后端");
+    assert_eq!(
+        options(&sent[here])["targetEndpointFolderId"],
+        json!(7001),
+        "1024's, for the row that names no project"
+    );
+    // Each batch says which project it reached, by the name its own row carries.
+    assert!(said.contains("core → 「演示项目」(2048)") && said.contains("api → 「宠物店ERP」(1024)"), "said: {said}");
 }
