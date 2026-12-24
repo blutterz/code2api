@@ -93,6 +93,9 @@ pub struct Mapping {
 
 const TOP_KEYS: [&str; 4] = ["project", "overwrite", "schema-overwrite", "moved"];
 
+/// What [`Mapping::stamp`] answers: `(bytes, mtime)`, `None` for a file the host cannot measure.
+pub type Stamp = Option<(u64, Option<u64>)>;
+
 impl Mapping {
     /// Whether the project has the file yet. A project that never uploaded reads as an empty mapping,
     /// so a caller that wants to create it needs to know which of the two it is looking at.
@@ -100,8 +103,22 @@ impl Mapping {
         host::project_of(scope).is_some_and(|project| project.exists(PATH).unwrap_or(false))
     }
 
+    /// What the file looks like on disk right now — `(bytes, mtime)`, either of which a hand edit, a
+    /// 本地历史 restore, or another window's upload moves. `None` when there is no file to measure, or the
+    /// host will not say: a caller that cannot compare has to fall back on trusting its own last write.
+    pub fn stamp(scope: &str) -> Stamp {
+        let stat = host::project_of(scope)?.stat(PATH).ok()?;
+        Some((stat.size, stat.modified))
+    }
+
     /// The project's own answers. A project that never uploaded has no file and nothing to say; a
     /// file that cannot be read stops the upload rather than re-asking over someone's edits.
+    ///
+    /// Read off the disk, not through the editor: the host lets an unsaved buffer win over the file, so
+    /// a `.openidea/code2api.toml` left open in an editor keeps handing back the text as of whenever it
+    /// was opened. The table and the next upload would then read answers the plugin wrote past, with the
+    /// file on disk saying something else. Save the file and 重新读取 to show an edit; a hand edit that
+    /// is not saved is not an answer yet, and the write refuses the file outright until it is.
     pub fn load(scope: &str) -> Result<Self, Error> {
         let Some(project) = host::project_of(scope) else {
             return Ok(Self::default());
@@ -109,15 +126,27 @@ impl Mapping {
         if !project.exists(PATH).unwrap_or(false) {
             return Ok(Self::default());
         }
-        let text = project.read_file(PATH).map_err(|error| Error::Failed(format!("读 {PATH} 失败：{error}")))?;
-        Self::parse(&text).map_err(|said| Error::Invalid(format!("{PATH} 看不懂：{said}")))
+        let bytes = project.read_bytes(PATH).map_err(|error| Error::Failed(format!("读 {PATH} 失败：{error}")))?;
+        let text = String::from_utf8(bytes).map_err(|_| Error::Invalid(format!("{PATH} 不是 UTF-8 文本")))?;
+        // A byte-order mark is what an editor leaves when it saves the file as "UTF-8 with BOM"; the
+        // host's own text read strips it, this one has to.
+        Self::parse(text.strip_prefix('\u{feff}').unwrap_or(&text))
+            .map_err(|said| Error::Invalid(format!("{PATH} 看不懂：{said}")))
     }
 
     /// Writes them back. Needs `project.write`; a refusal is the caller's to report, since the upload
-    /// it belongs to can still go ahead with the answers given.
+    /// it belongs to can still go ahead with the answers given. An editor holding unsaved changes for
+    /// the file is refused rather than written over, and the host says so in its own words — which are
+    /// worth more translated, since this is the one refusal the person reading the table can undo.
     pub fn store(&self, scope: &str) -> Result<(), Error> {
         let project = host::project_of(scope).ok_or("没有打开的工程：答案没处写")?;
-        project.write_file(PATH, &self.text())
+        project.write_file(PATH, &self.text()).map_err(|error| {
+            let said = error.to_string();
+            if said.contains("unsaved") || said.contains("editor") {
+                return Error::Invalid("文件开在编辑器里且有未保存的改动：先保存它，或关掉那个标签页，再点一次".into());
+            }
+            error
+        })
     }
 
     /// Whether the file answers anything at all: without an answer it is the blank manual it starts

@@ -9,7 +9,7 @@
 use openidea_plugin::views::{Body, Button, Table, TableSort, View, ViewEvent};
 
 use crate::apifox::Decision;
-use crate::mapping::{self, Cell, Mapping, Row};
+use crate::mapping::{self, Cell, Mapping, Row, Stamp};
 
 /// The view's id, as declared in `plugin.toml`.
 pub const ID: &str = "targets";
@@ -50,7 +50,8 @@ impl Column {
     }
 }
 
-/// What the plugin owes the project after an event: write the table back, open the file, or clear it.
+/// What the plugin owes the project after an event: write the table back, open the file, hand back what
+/// the last write replaced, or clear it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edit {
     Nothing,
@@ -62,6 +63,33 @@ pub enum Edit {
     Ask(usize),
     Open,
     Clear,
+    /// Hand the file back the answers it held before the write that is being taken back.
+    Undo,
+}
+
+/// What 撤销 can put back: the answers as the file held them before the last write, and whether that
+/// write also wiped what this machine remembers for the repository's remote. Only the file comes back —
+/// the rest has to be said out loud, or a person reads a restored table and thinks nothing was lost.
+pub struct Undo {
+    was: Mapping,
+    memory: bool,
+}
+
+impl Undo {
+    /// The answers to write back.
+    pub fn back(&self) -> &Mapping {
+        &self.was
+    }
+
+    /// How many rows come back, for the line that says so.
+    pub fn rows(&self) -> usize {
+        self.was.rows.len()
+    }
+
+    /// Whether to add that the remote memory went with the rows.
+    pub fn wiped_memory(&self) -> bool {
+        self.memory
+    }
 }
 
 /// What the table remembers between renders: the order a header click asked for, whether the ids show
@@ -72,21 +100,51 @@ pub struct State {
     bare: bool,
     picked: Option<usize>,
     said: Option<String>,
-    /// What the last edit wrote, kept for the one render that follows it: the repaint it asks for can
-    /// reach the file before the write does, and a cell that shows the older words right after an edit
-    /// reads like the change was lost.
-    shown: Option<Mapping>,
+    /// What the last write put in the file, and the file as the host described it right after: the
+    /// repaint it asks for can reach the file before the write does, and a cell that shows the older
+    /// words right after an edit reads like the change was lost. The fingerprint is what keeps that copy
+    /// honest — a paint that arrives after someone else moved the file (a hand edit, a 本地历史 restore,
+    /// another window's upload) shows the file instead of a frame nobody asked for.
+    shown: Option<(Mapping, Stamp)>,
+    /// What the last write replaced, for the one click that takes it back.
+    undo: Option<Undo>,
 }
 
 impl State {
-    /// Remembers an answer the caller has just written to the file.
-    pub fn shown(&mut self, map: Mapping) {
-        self.shown = Some(map);
+    /// Keeps what a write just put in the file for the next render, with the file as the host described
+    /// it a moment later, and what that write replaced for the one click that takes it back.
+    ///
+    /// `was` is `None` when the write is not a mistake to be taken back — 撤销's own write, which ends
+    /// the one step instead of arming a second click to trade the file forth and back. A clearing write
+    /// over a file that already held nothing is kept either: undo would then *create* a file where none
+    /// was, which is a surprise rather than a rescue.
+    pub fn wrote(&mut self, was: Option<Mapping>, map: Mapping, at: Stamp) {
+        // Whatever the file no longer holds came out of it, and the memory of where it goes.
+        let clearing = !map.filled();
+        self.undo = match was {
+            Some(was) if !(clearing && !was.filled()) => Some(Undo { was, memory: clearing }),
+            _ => None,
+        };
+        self.shown = Some((map, at));
     }
 
-    /// The rows to render: the file as it reads now, unless an edit just wrote past it.
-    pub fn taking(&mut self, loaded: Mapping) -> Mapping {
-        self.shown.take().unwrap_or(loaded)
+    /// The rows to render: the file as it reads now, unless an edit just wrote past it *and* the file is
+    /// still the one that write left. `now` is the file measured at this render.
+    pub fn taking(&mut self, loaded: Mapping, now: Stamp) -> Mapping {
+        let Some((map, at)) = self.shown.take() else { return loaded };
+        match (at, now) {
+            // Nothing to compare against: trust the write, which is what the copy was made for.
+            (None, _) | (_, None) => map,
+            (Some(then), Some(here)) if then == here => map,
+            // The file moved on its own since: that is the answer the table owes.
+            _ => loaded,
+        }
+    }
+
+    /// Takes the snapshot out for the click that puts it back, so one mistake is undone once instead of
+    /// traded back and forth.
+    pub fn undone(&mut self) -> Option<Undo> {
+        self.undo.take()
     }
 
     /// The rows in the order the table shows them, as indexes into `map.rows`: an event names a
@@ -223,6 +281,11 @@ pub fn render(state: &State, map: &Mapping) -> View {
         .button(Button::new("bare", words).icon("db-table"))
         .button(Button::new("refresh", "重新读取").icon("refresh"))
         .button(Button::new("open", "打开文件").icon("external-link"))
+        .button(
+            Button::new("undo", if state.undo.is_some() { "撤销上一次改动" } else { "没有可撤销的" })
+                .icon("undo")
+                .enabled(state.undo.is_some()),
+        )
         .button(Button::new("clear", "清除全部重来").icon("trash"))
         .status(&status(state, map))
 }
@@ -255,6 +318,11 @@ fn status(state: &State, map: &Mapping) -> String {
     );
     if let Some(at) = state.picked.filter(|at| map.rows.get(*at).is_some()) {
         out.push_str(&format!("｜第 {} 行：{}", at + 1, ids(map, at)));
+    }
+    if state.undo.is_some() {
+        // Said where the eyes already are: someone who just lost a row reads the line under the table,
+        // not a toolbar whose buttons are icons.
+        out.push_str("｜点「撤销上一次改动」回退这一步");
     }
     if let Some(said) = &state.said {
         out.push_str(&format!("｜{said}"));
@@ -367,6 +435,7 @@ pub fn edit(state: &mut State, map: &mut Mapping, event: ViewEvent) -> Edit {
             },
             "refresh" => Edit::Redraw,
             "open" => Edit::Open,
+            "undo" => Edit::Undo,
             "clear" => Edit::Clear,
             _ => Edit::Nothing,
         },
@@ -493,11 +562,32 @@ mod tests {
         let mut map = table();
         let mut state = State::default();
         assert_eq!(edit(&mut state, &mut map, cell(0, 3, "后端/库存")), Edit::Store);
-        state.shown(map.clone());
+        state.wrote(Some(Mapping::default()), map.clone(), None);
         let stale = Mapping::default();
-        let first = state.taking(stale.clone());
+        let first = state.taking(stale.clone(), None);
         assert!(body(&state, &first).contains("后端/库存"), "the repaint after a write shows the answer");
-        assert_eq!(state.taking(stale.clone()), Mapping::default(), "the render after that reads the file again");
+        assert_eq!(state.taking(stale.clone(), None), Mapping::default(), "the render after that reads the file again");
+    }
+
+    /// The copy is only good while the file is the one the write left. Someone who edits the file by
+    /// hand, or restores it from 本地历史, gets what they left there — not a frame from before the edit,
+    /// which is what reads as 表格显示对不上.
+    #[test]
+    fn a_pending_answer_is_dropped_once_the_file_it_was_written_to_moves() {
+        let mut map = table();
+        let mut state = State::default();
+        assert_eq!(edit(&mut state, &mut map, cell(0, 3, "后端/库存")), Edit::Store);
+        state.wrote(Some(Mapping::default()), map.clone(), Some((900, Some(1))));
+
+        let on_disk = Mapping::default();
+        assert_eq!(state.taking(on_disk.clone(), Some((900, Some(1)))), map, "the same file: the answer shows");
+
+        state.wrote(Some(Mapping::default()), map.clone(), Some((900, Some(1))));
+        assert_eq!(
+            state.taking(on_disk.clone(), Some((1240, Some(2)))),
+            on_disk,
+            "a file written over since: the file shows"
+        );
     }
 
     #[test]
@@ -531,6 +621,41 @@ mod tests {
         assert_eq!(edit(&mut state, &mut map, ViewEvent::DeleteRows(vec![1])), Edit::Store);
         assert_eq!(map.rows.len(), 2);
         assert_eq!(map.rows[0].module, "mall-order");
+    }
+
+    /// The button waits until a write has something to give back, and one snapshot is one click: past
+    /// that, going further back is the IDE's own 本地历史 rather than something this table remembers.
+    #[test]
+    fn the_last_write_is_undoable_until_it_is_taken_back() {
+        let mut state = State::default();
+        let map = table();
+        let idle = render(&state, &map).toolbar.remove(5);
+        assert_eq!((idle.id.as_str(), idle.label.as_str(), idle.enabled), ("undo", "没有可撤销的", false));
+
+        state.wrote(Some(map.clone()), map.clone(), None);
+        let ready = render(&state, &map).toolbar.remove(5);
+        assert_eq!((ready.id.as_str(), ready.label.as_str(), ready.enabled), ("undo", "撤销上一次改动", true));
+        assert!(
+            status(&state, &map).contains("撤销上一次改动"),
+            "said under the table as well, where the loss is being read: {}",
+            status(&state, &map)
+        );
+        let mut whole = map.clone();
+        assert_eq!(edit(&mut state, &mut whole, ViewEvent::Button("undo".into())), Edit::Undo);
+
+        let back = state.undone().expect("what the write replaced");
+        assert_eq!((back.rows(), back.wiped_memory()), (2, false), "a row edit takes nothing else down");
+        assert_eq!(back.back(), &map);
+        assert!(state.undone().is_none(), "and it comes back once, not back and forth");
+
+        state.wrote(Some(map.clone()), Mapping::default(), None);
+        assert!(state.undone().expect("清除全部重来").wiped_memory(), "which has to be said with its caveat");
+        state.wrote(Some(Mapping::default()), Mapping::default(), None);
+        assert!(state.undone().is_none(), "a file that held nothing has nothing to hand back");
+
+        state.wrote(Some(map.clone()), map, None);
+        state.wrote(None, Mapping::default(), None);
+        assert!(state.undone().is_none(), "what 撤销 wrote is not a second step to take back");
     }
 
     #[test]

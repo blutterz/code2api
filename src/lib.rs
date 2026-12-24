@@ -69,9 +69,11 @@ pub struct Code2Api {
 impl Code2Api {
     /// Writes the table back after an answer landed, and says so when it did not: the file is the
     /// memory, so a write that failed has to be said out loud rather than shown as an edit that took.
-    fn keep(&mut self, scope: &str, map: &Mapping) {
+    /// What the next render shows, and the step 撤销 can take, come from the write rather than the wish:
+    /// a refused store leaves both alone.
+    fn keep(&mut self, scope: &str, was: Option<Mapping>, map: &Mapping) {
         match map.store(scope) {
-            Ok(()) => self.targets.shown(map.clone()),
+            Ok(()) => self.targets.wrote(was, map.clone(), Mapping::stamp(scope)),
             Err(error) => self.targets.say(&format!("写 {} 失败：{error}", mapping::PATH)),
         }
     }
@@ -122,6 +124,10 @@ impl Code2Api {
         };
         self.results.keep(rows);
         host::refresh_view(results::ID);
+        // The run pins the answers it was given into the file. Nothing is carried past it into the
+        // table: the file this write moved is read again at the next render, which is what the table's
+        // own pending copy is now checked against.
+        host::refresh_view(view::ID);
         line
     }
 }
@@ -144,7 +150,17 @@ impl Plugin for Code2Api {
             // The settings-page buttons: which Apifox project, whether the token works, dropping the
             // answers this project remembered, and opening the file they are remembered in.
             "project" => apifox::choose_project(&state::scope(ctx)?)?,
-            "forget" => apifox::forget_answers(&state::scope(ctx)?)?,
+            "forget" => {
+                let scope = state::scope(ctx)?;
+                // Cleared from the settings page or the palette, the table's 撤销 is still the way back
+                // into the file — so this path keeps the same snapshot the button in the table takes.
+                let was = mapping::Mapping::load(&scope).unwrap_or_default();
+                let said = apifox::forget_answers(&scope)?;
+                // Cleared from the settings page, and the table would go on showing the rows it held.
+                self.targets.wrote(Some(was), Mapping::default(), Mapping::stamp(&scope));
+                host::refresh_view(view::ID);
+                said
+            }
             "check" => apifox::check(&state::scope(ctx)?)?,
             "mapping" => apifox::open_mapping(&state::scope(ctx)?)?,
             "targets" => {
@@ -178,7 +194,9 @@ impl Views for Code2Api {
         let scope = state::scope(ctx)?;
         Ok(match mapping::Mapping::load(&scope) {
             Ok(map) => {
-                let map = self.targets.taking(map);
+                // The file as it reads, and the fingerprint saying whether an edit's pending answer is
+                // still that file. Someone who moved it by hand gets what they left there.
+                let map = self.targets.taking(map, Mapping::stamp(&scope));
                 view::render(&self.targets, &map)
             }
             Err(error) => view::broken(&error.to_string()),
@@ -207,6 +225,9 @@ impl Views for Code2Api {
                 return Ok(());
             }
         };
+        // The file as it reads, before this event touches it. Cloned for every event because a project
+        // has a handful of rows, and the arms that write are the ones that hand it to 撤销.
+        let was = map.clone();
         match view::edit(&mut self.targets, &mut map, event) {
             view::Edit::Nothing | view::Edit::Redraw => {}
             view::Edit::Store => {
@@ -215,14 +236,14 @@ impl Views for Code2Api {
                     Ok(left) => self.targets.say(&left.join("；")),
                     Err(error) => self.targets.say(&format!("对 Apifox 的列表失败：{error}")),
                 }
-                self.keep(&scope, &map);
+                self.keep(&scope, Some(was), &map);
             }
             // The row is filled by the same questions an upload asks, so nothing here is written until
             // every one of them is answered.
             view::Edit::Ask(at) => match apifox::edit_row(&scope, &mut map, at) {
                 Ok(Some(said)) => {
                     self.targets.say(&said);
-                    self.keep(&scope, &map);
+                    self.keep(&scope, Some(was), &map);
                 }
                 Ok(None) => self.targets.say("问题关掉了，这一行没动"),
                 Err(error) => self.targets.say(&error.to_string()),
@@ -231,9 +252,28 @@ impl Views for Code2Api {
                 Ok(said) => self.targets.say(&said),
                 Err(error) => self.targets.say(&error.to_string()),
             },
-            view::Edit::Clear => match apifox::forget_answers(&scope) {
-                Ok(said) => self.targets.say(&said),
-                Err(error) => self.targets.say(&error.to_string()),
+            view::Edit::Clear => {
+                // The rows go, and with them what this machine remembers of the repository's remote.
+                // Only the first part can be handed back.
+                match apifox::forget_answers(&scope) {
+                    Ok(said) => {
+                        self.targets.wrote(Some(was), Mapping::default(), Mapping::stamp(&scope));
+                        self.targets.say(&said)
+                    }
+                    Err(error) => self.targets.say(&error.to_string()),
+                }
+            }
+            view::Edit::Undo => match self.targets.undone() {
+                None => self.targets.say(&format!("没有可撤销的改动：撤销只管上一次写 {} 的那一下", mapping::PATH)),
+                Some(undo) => {
+                    let mut said = format!("已撤销：{} 行旧答案写回 {}", undo.rows(), mapping::PATH);
+                    if undo.wiped_memory() {
+                        said.push_str("；这台机器按 Git 远端记住的那份回不来，下次上传会重新记");
+                    }
+                    // The step back is the end of it, not another thing to take back.
+                    self.keep(&scope, None, undo.back());
+                    self.targets.say(&said);
+                }
             },
         }
         host::refresh_view(view::ID);
