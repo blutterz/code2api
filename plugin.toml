@@ -1,11 +1,11 @@
 id = "blutterz.code2api"
 name = "API 接口文档 · code2api"
-version = "0.7.1"
+version = "0.7.2"
 description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 Swagger / OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。改完接口的那轮 AI 对话，收尾也能自己传：插件对外开了两条 MCP 工具。"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "这版把对应关系表说清楚，也让一个工程能同时挂好几个 Apifox 项目。表的 Project 格不再空着：这一行没写项目就是走文件顶部那个，格子显示的是它实际会去的地方；模块和分支的空格写明「默认模块」「主分支」；接口目录选了项目根目录现在落根节点的真 ID，下次上传一个列表都不用重拉。一个模块也能绑到别的 Apifox 项目：表里点「编辑这一行」，第一问就是这个令牌能连到的项目列表（不再是只能手填 ID），换过项目后这一行的模块、接口目录、数据模型目录、分支都从那个项目的列表里重新挑；绑不同项目的模块拆成几批，各发各的。数据模型目录答「不分目录」仍然不落 ID——模型树的顶层没有根节点，落任何一个真目录都等于替你换了去处，所以这种答法下次会再问一遍。收尾那句总结也修了：只动到数据模型的一轮不再报「接口和数据模型没有变化」，目录建了几个、有没有失败一起算进「有没有变化」。表的改动还有两件。工具条上多了「撤销上一次改动」：删掉的行、改过的格子、点错的「清除全部重来」都能退回去，一次一步，按钮只在有东西可退时亮着；「清除全部重来」顺手清掉的那份按 Git 远端记住的机器记忆回不来，撤销那句会写明，再往前是 IDE 自己的本地历史。另一件是表格和上传现在读磁盘上的那个文件，不再读编辑器里未保存的缓冲区——原先那个文件只要开在一个标签页里，看到的就是它被打开那一刻的文本，插件自己写进磁盘的答案反而看不见，缓冲区有未保存改动时写入还被宿主直接拒掉，点了像没点；现在以文件为准，手改过先保存再按「重新读取」，被编辑器挡住的那一次会直说先保存或关掉它。扫描、模型展开与导出没有改动。"
+change-notes = "这版让 AI 收官时不必再自己报路径。两条 MCP 工具多了两个入参：`files` 点这一轮改过的文件或目录（目录表示它下面全部，绝对路径也认，新建还没 `git add` 的文件只有这一路看得见），`changed` 把这一轮交给仓库圈（git 未提交的改动，加上上次提交之后写过时间的源文件）。接口一律由插件从这些文件的源码里读出来，模型不用记方法名，也没有抄错的可能；每一行多带一个 `why` 说它是谁圈进来的，仓库证明的排在人点名的前面。同给时按规矩合：`files` 与 `changed` 是并集，`paths` 与它们同给只发两边都认的那些，对不上就整批不发并说清为什么。仓库圈出超过 60 条不发，那是分支里攒着的活儿不是一轮，回包让人点名；工程不在 git 下、仓库没有提交能对时间、源文件太多没查完这些缺证据的情况写进 `circle.said`，绝不叫一个空结果读成「这一轮什么都没动」。要落在哪儿仍然只认 `.openidea/code2api.toml` 里答过的行，缺答案整批停在 `missing`。还有一件要说在前面：IDE 那道 destructive 确认复述的是工具说明，看不见这一批的具体路径，所以让 agent 按仓库圈之前，先叫它把同样入参的 `list_endpoints` 结果贴出来。扫描、模型展开与导出没有改动。"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
@@ -162,7 +162,7 @@ destructive = false
 
 [[contributes.mcpTools]]
 name = "upload_apifox"
-description = "把这一轮动过的接口的 OpenAPI 文档上传到 Apifox。说清是哪几条有三样，给一样就够：paths 照 \"METHOD /path\" 点名（先用 list_endpoints 抄准，任一条对不上源码就整批不发，回 unmatched 和相近写法）；files 点这一轮改过的文件或目录，接口由插件从源码里读出来，你不用记方法名；changed 让仓库圈（git 未提交的改动加上次提交之后动过的源文件），新建还没 git add 的文件只有这两路认得。files 与 changed 同给是并集，与 paths 同给则只发两边都认的那些；按仓库圈超过 60 条不发，那是攒着的活儿不是一轮，回包让你点名。去处只认 .openidea/code2api.toml 与设置页里已经答过的（按模块分行，某一行绑了别的项目就发去那个项目），缺答案会整批停在 missing，绝不替你编 Apifox 项目 ID 或目录名。答的是 JSON：sent（带圈选时每行有 why）、circle（圈到的条数、三路各自的文件数、said 说仓库答不上来的地方）、silent 与 unknown（点了名却没有接口、或工程里没有的文件）、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。"
+description = "把这一轮动过的接口的 OpenAPI 文档上传到 Apifox。说清是哪几条有三样，给一样就够：paths 照 \"METHOD /path\" 点名（先用 list_endpoints 抄准，任一条对不上源码就整批不发，回 unmatched 和相近写法）；files 点这一轮改过的文件或目录，接口由插件从源码里读出来，你不用记方法名；changed 让仓库圈（git 未提交的改动加上次提交之后动过的源文件），新建还没 git add 的文件只有这两路认得。files 与 changed 同给是并集，与 paths 同给则只发两边都认的那些；按仓库圈超过 60 条不发，那是攒着的活儿不是一轮，回包让你点名。去处只认 .openidea/code2api.toml 与设置页里已经答过的（按模块分行，某一行绑了别的项目就发去那个项目），缺答案会整批停在 missing，绝不替你编 Apifox 项目 ID 或目录名。答的是 JSON：sent（带圈选时每行有 why）、circle（圈到的条数、三路各自的文件数、said 说仓库答不上来的地方）、silent 与 unknown（点了名却没有接口、或工程里没有的文件）、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。用 changed 或 files 圈这一批时，先调一次同入参的 list_endpoints 把圈到的行贴给我再传：这道确认复述的是本段说明，看不见具体路径。"
 inputSchema = "mcp/upload-apifox.schema.json"
 readOnly = false
 destructive = true
