@@ -87,17 +87,17 @@ command = "scan"
 
 [[contributes.commands]]
 id = "scan"
-title = "code2api: 扫描接口（Endpoints 面板）"
+title = "code2api: 扫描接口"
 category = "code2api"
 
 [[contributes.commands]]
 id = "upload"
-title = "code2api: 上传接口文档到 Apifox"
+title = "code2api: 上传到 Apifox"
 category = "code2api"
 
 [[contributes.commands]]
 id = "export"
-title = "code2api: 导出 OpenAPI 文档"
+title = "code2api: 导出 OpenAPI"
 category = "code2api"
 
 # Also reachable from the palette and the Tools menu, which work in every window and on older
@@ -176,41 +176,37 @@ command = "targets"
 menu = "tools"
 command = "results"
 
-[[contributes.menus]]
-menu = "editor.context"
-command = "scan"
-submenu = "code2api"
-
-[[contributes.menus]]
-menu = "projectView.context"
-command = "scan"
-submenu = "code2api"
-
-# An upload needs something to read: a controller, or the package it sits in.
+# Flat rather than under a code2api submenu: these are read from the file the person is
+# standing in, so a second click to open a folder of three is a second click wasted. The
+# two that send something go first, the rescan last.
 [[contributes.menus]]
 menu = "editor.context"
 command = "upload"
-submenu = "code2api"
 when = "resourceExtname == .java || resourceExtname == .kt"
 
 [[contributes.menus]]
 menu = "projectView.context"
 command = "upload"
-submenu = "code2api"
 when = "resourceIsDir || resourceExtname == .java || resourceExtname == .kt"
 
 # An export needs the same thing to read as an upload, and nothing else.
 [[contributes.menus]]
 menu = "editor.context"
 command = "export"
-submenu = "code2api"
 when = "resourceExtname == .java || resourceExtname == .kt"
 
 [[contributes.menus]]
 menu = "projectView.context"
 command = "export"
-submenu = "code2api"
 when = "resourceIsDir || resourceExtname == .java || resourceExtname == .kt"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "scan"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "scan"
 
 # The Apifox account and the remembered answers belong to the project, not to a file: Tools.
 # No `submenu` here — Tools entries are flat, and the command titles already say code2api.

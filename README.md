@@ -114,7 +114,7 @@ cargo run --example routes -- samples/demo-api
 - 内置规则页（各框架的开关）：[builtin-settings.png](docs/screenshots/builtin-settings.png)，同页往下是
   类型展开层数和重新扫描按钮：[builtin-settings-deep.png](docs/screenshots/builtin-settings-deep.png)
 - 自定义规则页（全局规则文本、Apifox 令牌）：[custom-settings.png](docs/screenshots/custom-settings.png)
-- 上传时的那几问（右键包 › code2api › 上传接口文档到 Apifox）：
+- 上传时的那几问（右键包 › **code2api: 上传到 Apifox**）：
   [upload-questions.png](docs/screenshots/upload-questions.png)
 - Apifox 对应关系表（底部面板，直接在表里改就是改文件）：[targets-table.png](docs/screenshots/targets-table.png)
 - 导入结果表（同一个面板的另一个页签，每批一行，留的是最近一次上传）：
@@ -149,12 +149,12 @@ cargo run --example routes -- samples/demo-api
 ## 怎么用
 
 1. 装好插件，打开你的后端工程。
-2. 想看接口清单：运行命令 **code2api: 扫描接口（Endpoints 面板）**（命令面板搜 `code2api`，工具菜单里
+2. 想看接口清单：运行命令 **code2api: 扫描接口**（命令面板搜 `code2api`，工具菜单里
    也有），结果进 IDE 的 Endpoints 面板。之后保存文件会自动重扫；上传和导出读的是编辑器里的当前内容，
    没保存的修改也算数。
-3. 想拿文档：右键同一个位置选 **code2api › 导出 OpenAPI 文档**，挑一个工程里的位置，写出
+3. 想拿文档：右键同一个位置选 **code2api: 导出 OpenAPI**，挑一个工程里的位置，写出
    `openapi.json`。这一步不联网、不要令牌。
-4. 想传到 Apifox：先在设置页填好访问令牌，然后右键选 **上传接口文档到 Apifox**。插件会依次问你项目、
+4. 想传到 Apifox：先在设置页填好访问令牌，然后右键选 **code2api: 上传到 Apifox**。插件会依次问你项目、
    模块、接口目录、数据模型目录、分支，每一项都从 Apifox 现拉的列表里挑，不用记 ID。回答写进工程的
    `.openidea/code2api.toml`，下次同一个模块直接进确认，不再问第二遍。
 5. 想让某个模块传到另一个 Apifox 项目：在底部的 **Apifox 对应关系** 表里选中那一行点「编辑这一行」，
@@ -200,7 +200,7 @@ cargo run --example routes -- samples/demo-api
 ## 常见问题
 
 **我不用 Apifox，只想要一份 openapi.json。**
-可以。右键控制器或包，选 **导出 OpenAPI 文档**。写出来的就是普通 OpenAPI 3.0.1，不带 Apifox 的私有字段。
+可以。右键控制器或包，选 **code2api: 导出 OpenAPI**。写出来的就是普通 OpenAPI 3.0.1，不带 Apifox 的私有字段。
 
 **扫描结果有多可信？**
 在一个近千接口规模的业务工程实测：951 个接口、870 个数据模型全部从源码展开，包括常量路径、`${...}`
