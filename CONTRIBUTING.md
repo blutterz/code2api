@@ -70,3 +70,15 @@ openidea-plugin link .        # 边改边看，改完重新 build
 发版由维护者做：bump `plugin.toml` 与 `Cargo.toml`、重写 change-notes、跑上面四条、`openidea-plugin pack`
 签名、打 tag、开 release，最后往 [社区注册表](https://github.com/l0ng-ai/openidea-plugins) 提一个 PR。
 贡献者不用碰这一套。
+
+### 文案住在哪儿
+
+市场页的 概览 与 新功能 两屏渲染 Markdown，读的是 manifest 的 `description-file` 与
+`change-notes-file`（API 1.18 起）：`description.md` 一句开场，下面三个小标题各带两三条；
+`change-notes.md` 一个版本一节，`## 0.7.2` 一行版本号、一句加粗主题、每条一句话说完，历史版本一并带上。
+manifest 里的 `description` 只用于市场列表那一行摘要，写一句就好。链接一律写成绝对地址：那一屏只放行
+`https:` 与 `mailto:`，仓库相对路径点不动。
+
+GitHub release 的正文是另一处，保持长文：`## 本版本改动` 下按主题分几段加粗小标题，末尾 `## 安装`
+写明从磁盘安装的路径、包名的 sha256 与签名发布者。替换过 release 资产记得把那行 sha256 跟着改；
+版本号与 tag 不动时，重打 tag 要把 `main` 和 tag 一起强推上去。
