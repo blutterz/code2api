@@ -1,11 +1,12 @@
 id = "blutterz.code2api"
 name = "API 接口文档 · code2api"
 version = "0.7.2"
-description = "改完接口不必把服务跑起来：code2api 把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 Swagger / OpenAPI 3 接口文档——常量路径、${...} 占位符、模块前缀、泛型嵌套与继承都按源码算，字段模型带校验约束和注释说明。结果列在 IDE 的 Endpoints 面板；右键一键上传 Apifox，也能只导出 openapi.json 给任何工具。改完接口的那轮 AI 对话，收尾也能自己传：插件对外开了两条 MCP 工具。"
+description = "把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 OpenAPI 3 文档：路径、占位符、泛型嵌套都按源码算，字段带约束和注释。结果列在 Endpoints 面板，可上传 Apifox 或导出 openapi.json，AI 收尾也能自己传。"
+description-file = "description.md"
 authors = ["blutter"]
 license = "Apache-2.0"
 homepage = "https://github.com/blutterz/code2api"
-change-notes = "这版让 AI 收官时不必再自己报路径。两条 MCP 工具多了两个入参：`files` 点这一轮改过的文件或目录（目录表示它下面全部，绝对路径也认，新建还没 `git add` 的文件只有这一路看得见），`changed` 把这一轮交给仓库圈（git 未提交的改动，加上上次提交之后写过时间的源文件）。接口一律由插件从这些文件的源码里读出来，模型不用记方法名，也没有抄错的可能；每一行多带一个 `why` 说它是谁圈进来的，仓库证明的排在人点名的前面。同给时按规矩合：`files` 与 `changed` 是并集，`paths` 与它们同给只发两边都认的那些，对不上就整批不发并说清为什么。仓库圈出超过 60 条不发，那是分支里攒着的活儿不是一轮，回包让人点名；工程不在 git 下、仓库没有提交能对时间、源文件太多没查完这些缺证据的情况写进 `circle.said`，绝不叫一个空结果读成「这一轮什么都没动」。要落在哪儿仍然只认 `.openidea/code2api.toml` 里答过的行，缺答案整批停在 `missing`。还有一件要说在前面：IDE 那道 destructive 确认复述的是工具说明，看不见这一批的具体路径，所以让 agent 按仓库圈之前，先叫它把同样入参的 `list_endpoints` 结果贴出来。扫描、模型展开与导出没有改动。"
+change-notes-file = "change-notes.md"
 icon = "icon.svg"
 categories = ["tools", "frameworks"]
 engines.openidea = "^1.21"
