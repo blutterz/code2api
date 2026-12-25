@@ -201,6 +201,8 @@ const INJECTED: &[&str] = &[
     "NativeWebRequest",
     "ServerHttpRequest",
     "ServerHttpResponse",
+    "ServerWebExchange",
+    "ServerWebSession",
     "BindingResult",
     "Errors",
     "ValidateResult",
@@ -215,7 +217,7 @@ const INJECTED: &[&str] = &[
 ];
 
 /// Wrappers that carry a body rather than being one: what the caller reads is what sits inside.
-const WRAPPED: &[&str] = &["ResponseEntity", "HttpEntity", "Callable", "CompletableFuture", "CompletionStage"];
+const WRAPPED: &[&str] = &["ResponseEntity", "HttpEntity", "Callable", "CompletableFuture", "CompletionStage", "Mono"];
 
 /// The annotation that fixes where an argument comes from, and the source it means.
 const BINDINGS: &[(&str, Source)] = &[

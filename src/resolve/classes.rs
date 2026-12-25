@@ -329,6 +329,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Page", "org.springframework.data.domain.Page"),
     ("IPage", "com.baomidou.mybatisplus.core.metadata.IPage"),
     ("MultipartFile", "org.springframework.web.multipart.MultipartFile"),
+    ("Mono", "reactor.core.publisher.Mono"),
+    ("Flux", "reactor.core.publisher.Flux"),
     // Kotlin spellings with no Java twin.
     ("Int", "kotlin.Int"),
     ("Char", "kotlin.Char"),

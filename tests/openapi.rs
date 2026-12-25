@@ -412,3 +412,65 @@ fn a_handler_that_delegates_answers_with_the_type_the_service_writes() {
     );
     assert!(built.notes.is_empty(), "nothing had to be given up on: {:?}", built.notes);
 }
+
+/// A WebFlux handler, written with the same annotations Spring MVC uses: the document names what the
+/// caller reads, so a Mono is the item inside it and a Flux is an array of that item.
+#[test]
+fn a_reactive_handler_answers_with_what_sits_in_the_publisher() {
+    let mut src = MemorySources::new();
+    src.add(
+        "core/src/main/java/com/shop/ReviewController.java",
+        "package com.shop;\n\
+         import org.springframework.web.bind.annotation.*;\n\
+         import org.springframework.web.server.ServerWebExchange;\n\
+         import reactor.core.publisher.Flux;\n\
+         import reactor.core.publisher.Mono;\n\
+         @RestController\n\
+         @RequestMapping(\"/reviews\")\n\
+         public class ReviewController {\n\
+             @GetMapping(\"/{id}\")\n\
+             public Mono<Review> one(@PathVariable Long id, ServerWebExchange exchange) { return null; }\n\
+             @GetMapping\n\
+             public Flux<Review> list(@RequestParam String lang) { return null; }\n\
+             @PostMapping\n\
+             public Mono<Void> add(@RequestBody Mono<Review> body) { return null; }\n\
+         }\n",
+    );
+    src.add(
+        "core/src/main/java/com/shop/Review.java",
+        "package com.shop;\npublic class Review { private String text; }\n",
+    );
+    let index = Index::scan_all(&src);
+    let mut cfg = Config::load(&src);
+    let routes = scan(&index, &mut cfg);
+    let built = with_models(&routes, "shop", "", "", &Classes::new(&index), &mut cfg);
+    let one = &built.doc["paths"]["/reviews/{id}"]["get"];
+    assert_eq!(
+        one["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({ "$ref": "#/components/schemas/Review" }),
+        "the publisher is not the answer, what it holds is: {one}"
+    );
+    assert_eq!(
+        one["parameters"],
+        json!([{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }]),
+        "the exchange is the container's, not the request's: {one}"
+    );
+    let list = &built.doc["paths"]["/reviews"]["get"];
+    assert_eq!(
+        list["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({ "type": "array", "items": { "$ref": "#/components/schemas/Review" } }),
+        "a stream arrives as the array it streams: {list}"
+    );
+    let add = &built.doc["paths"]["/reviews"]["post"];
+    assert_eq!(
+        add["requestBody"]["content"]["application/json"]["schema"],
+        json!({ "$ref": "#/components/schemas/Review" }),
+        "a body the handler reads as a publisher is still that body: {add}"
+    );
+    assert_eq!(
+        add["responses"]["200"],
+        json!({ "description": "成功", "content": {} }),
+        "a publisher holding nothing answers nothing: {add}"
+    );
+    assert!(built.notes.is_empty(), "reactor is a name the scanner knows: {:?}", built.notes);
+}

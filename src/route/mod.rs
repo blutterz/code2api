@@ -580,7 +580,7 @@ fn inferred(classes: &Classes<'_>, file: &FileModel, enclosing: &str, f: &FnDecl
             .fns()
             .find(|g| g.name == name && g.params.len() == arity)
             .and_then(|g| g.ret.clone())
-            .filter(|ret| !ret.is("void") && !ret.is("Unit"))
+            .filter(|ret| !empty(ret))
             .map(|ret| (ret, here.fqn.to_string()))
     })
 }
@@ -646,10 +646,10 @@ fn split_args(inside: &str) -> usize {
 }
 
 /// What the handler hands back: the body a caller reads, with a transport wrapper stepped through and
-/// nothing at all when the method returns no body.
+/// nothing at all when the method answers nothing, however it spells that or what carries it.
 fn returns(ret: Option<&Ty>, b: &Bindings) -> Option<Ty> {
     let ret = ret?;
-    if ret.is("void") || ret.is("Unit") || matches!(ret.kind, TyKind::Function { .. }) {
+    if empty(ret) {
         return None;
     }
     let inner = match &ret.kind {
@@ -658,7 +658,14 @@ fn returns(ret: Option<&Ty>, b: &Bindings) -> Option<Ty> {
         }
         _ => None,
     };
-    Some(inner.unwrap_or_else(|| ret.clone()))
+    let held = inner.unwrap_or_else(|| ret.clone());
+    (!empty(&held)).then_some(held)
+}
+
+/// A handler that answers nothing: no body, Kotlin's `Unit`, the placeholder a wrapper holds when
+/// nothing sits inside it, or a callback rather than a value.
+fn empty(ty: &Ty) -> bool {
+    matches!(ty.kind, TyKind::Function { .. }) || ["void", "Void", "Unit", "Nothing"].iter().any(|n| ty.is(n))
 }
 
 /// The module prefix `class.prefix.path` names, already expanded against `application.yml`.

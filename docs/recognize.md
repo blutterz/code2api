@@ -9,6 +9,10 @@ README 里那张表说了"认什么"，这一页说"怎么认"和"为什么这�
 
 - 类上有 `@RestController` 或 `@Controller`，方法上有 `@GetMapping`、`@PostMapping`、`@PutMapping`、
   `@DeleteMapping`、`@PatchMapping`、`@RequestMapping`，就算一个接口。
+- WebFlux 的控制器用的就是上面那批注解，所以直接认得：`Mono<T>` 出的是 `T`，`Flux<T>` 出 `T` 的数组，
+  `@RequestBody Mono<T>` 的请求体按 `T` 算。`ServerWebExchange`、`ServerHttpRequest`、
+  `ServerHttpResponse` 和 `HttpServletRequest` 一样是容器递进来的，不进文档。函数式路由
+  （`RouterFunction`、`route().GET(...)`）不认，那种写法没有注解可读。
 - 路径写成常量引用时，插件按源码把它算出来。比如 `ApiPaths.BASE = "/api" + VERSION`、
   `VERSION = "/v1"`，最后折成 `/api/v1`，不会留下一个看不懂的常量名。
 - 路径里的 `${...}` 占位符，从**这个模块自己的**配置文件里找答案：`application*.yml`、
@@ -54,6 +58,9 @@ README 里那张表说了"认什么"，这一页说"怎么认"和"为什么这�
 - 泛型按实参展开。`R<IPage<AssetVO>>` 会生成一个叫 `RIPageAssetVO` 的模型，其中 `data.records`
   指向 `AssetVO`；分页那几个字段（`records` / `total` / `size` / `current` / `pages`）取自 MyBatis-Plus
   的真实字段。写成实现类 `R<Page<AssetVO>>` 同样能展开，不会留一个读不到源码的空名字。
+- 只装一个东西的外壳按里面那个算：`Optional<User>`、`Future<User>`、`CompletableFuture<User>`、
+  `kotlin.Result<User>`、`Mono<User>` 都出 `User` 的形状；`Flux<User>` 和 `List<User>` 一样出数组。
+  `ResponseEntity<User>` 这类传输外壳在认路由那一步就已经剥掉了，留在这里的是序列化真正要写的东西。
 - 父类继承下来的字段一起进模型，父类写的必填约束不会被子类抹掉。
 - 字段叫什么名、留不留，由你用的序列化库决定：
   - **Jackson**：`@JsonProperty`、`@JsonIgnore`、`@JsonIgnoreProperties`、`@JsonValue`、

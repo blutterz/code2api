@@ -1291,6 +1291,8 @@ const COLLECTIONS: &[&str] = &[
     "java.util.Collection",
     "java.lang.Iterable",
     "java.util.stream.Stream",
+    // WebFlux answers a stream of the item, not the item: a Flux is what a List is to an MVC handler.
+    "reactor.core.publisher.Flux",
     "kotlin.collections.List",
     "kotlin.collections.Set",
     "kotlin.collections.Collection",
@@ -1320,6 +1322,7 @@ const CARRIED: &[(&str, &str)] = &[
     ("java.util.concurrent.Future", "java.lang.Object"),
     ("java.util.concurrent.CompletableFuture", "java.lang.Object"),
     ("kotlin.Result", "java.lang.Object"),
+    ("reactor.core.publisher.Mono", "java.lang.Object"),
 ];
 
 /// The paging plugins' own shapes: a page the library writes and no project file declares. Spring

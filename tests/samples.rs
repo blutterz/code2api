@@ -43,6 +43,9 @@ fn the_sample_project_serves_the_routes_its_files_say() {
             "GET /demo/api/v1/coupons/{id}",
             "GET /demo/api/v1/products/search",
             "GET /demo/api/v1/products/{id}",
+            // A WebFlux controller beside the MVC ones: the annotations are the same, the answer is wrapped.
+            "GET /demo/api/v1/reviews",
+            "GET /demo/api/v1/reviews/{id}",
             "GET /demo/api/v1/users",
             // A path variable written as a regular expression stays as the source wrote it.
             "GET /demo/api/v1/users/{id:\\d+}",
@@ -51,6 +54,7 @@ fn the_sample_project_serves_the_routes_its_files_say() {
             "GET /demo/shop/v1/orders/page",
             "GET /demo/shop/v1/orders/search",
             "POST /demo/api/v1/coupons",
+            "POST /demo/api/v1/reviews",
             "POST /demo/api/v1/users",
             "POST /demo/api/v1/users/create",
             "POST /demo/shop/v1/orders/list",

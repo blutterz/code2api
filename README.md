@@ -85,7 +85,7 @@ api:
   prefix: shop/v1
 ```
 
-扫出来的结果（15 条里摘 4 条）：
+扫出来的结果（18 条里摘 4 条）：
 
 ```text
 GET /demo/api/v1/users  src/main/java/com/demo/UserController.java:19  com.demo.UserController#list  () -> String
@@ -170,6 +170,7 @@ cargo run --example routes -- samples/demo-api
 | 方向 | 认的东西 |
 | --- | --- |
 | Spring MVC | `@RestController` / `@Controller` 配 `@GetMapping`、`@PostMapping`、`@PutMapping`、`@DeleteMapping`、`@PatchMapping`、`@RequestMapping`；一个方法写多个路径乘多个动词就出多个接口 |
+| WebFlux | 用的注解和 Spring MVC 是同一套，控制器直接认得；`Mono<T>` 出的是 `T`，`Flux<T>` 出 `T` 的数组，`@RequestBody Mono<T>` 按 `T` 算请求体；`ServerWebExchange`、`ServerHttpRequest` 这些容器给的参数不进文档 |
 | JAX-RS | `javax.ws.rs` 与 `jakarta.ws.rs` 都认（Quarkus、Jersey、RESTEasy）：类上的 `@Path` 配方法上的 `@GET` / `@POST` / `@PUT` / `@DELETE` / `@PATCH` / `@HEAD` / `@OPTIONS`；参数按 `@PathParam` / `@QueryParam` / `@HeaderParam` / `@CookieParam` / `@FormParam` / `@BeanParam` 放进对应位置；`@Produces` / `@Consumes` 定请求体和响应类型 |
 | 路径怎么算 | 常量引用按源码折叠，`${...}` 从本模块的 `application*` / `bootstrap*` 里查，路径变量里的正则原样保留 |
 | 数据模型 | 泛型按实参展开：`R<IPage<AssetVO>>` 生成 `RIPageAssetVO`，分页字段取自 MyBatis-Plus 的真实定义；继承链上的字段一起进，模型之间以 `$ref` 互相引用 |
@@ -188,7 +189,8 @@ cargo run --example routes -- samples/demo-api
 
 ## 暂时还不能做的事
 
-- 不认 WebFlux 和 Feign，只认 Spring MVC 和 JAX-RS。
+- 不认 WebFlux 的函数式路由（`RouterFunction` / `route()` 那套写法），注解写的才列出来。
+- 不认 Feign 客户端接口：那是「我要调谁」，不是「我提供什么」，列进来会和被调方自己那份重复。
 - 编辑器里每行代码旁边不会出现那个可点击的小图标。
 - Endpoints 面板里的列表要等你保存文件才刷新。上传和导出没有这个问题——它们读的是编辑器里的当前内容，
   没保存也算数。

@@ -244,6 +244,15 @@ fn a_paged_library_type_keeps_its_item_type() {
 }
 
 #[test]
+fn a_publisher_holds_the_type_it_carries() {
+    let (one, parts) = read("Mono<User>", "com.x.Doc");
+    assert_eq!(one, json!({ "$ref": "#/components/schemas/User" }), "one answer waiting to arrive is that answer");
+    let (many, _) = read("Flux<User>", "com.x.Doc");
+    assert_eq!(many, json!({ "type": "array", "items": { "$ref": "#/components/schemas/User" } }));
+    assert!(parts["User"].get("properties").is_some(), "the model behind the publisher is filed as any other");
+}
+
+#[test]
 fn the_concrete_mybatis_plus_page_answers_the_interface_it_implements() {
     let mut all = files();
     all.push((
