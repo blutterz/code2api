@@ -75,9 +75,12 @@ destructive，每次上传 IDE 还会确认一遍要发的那几条路径。这�
    - 要把接口落进清单时再用 `{"filter": "<路径里的一段>"}`，抄成源码里的真实形状：`METHOD /path`，
      连路径变量里的正则一起照抄。
    清单里凡是写「同上」「某 Controller」代替路径的地方，这一步要落成具体路径。
-2. 调 `blutterz_code2api__upload_apifox`，说清是哪几条：`changed`、`files`、`paths` 给一样就够。`{"changed": true}`、
-   `{"files": ["…Controller.java"]}`，或 `{"paths": ["POST /api/orders", "GET /api/orders/{id:\\d+}"]}`。
+2. 调 `blutterz_code2api__upload_apifox`，说清是哪几条：`changed`、`files`、`paths` 给一样就够。
+   `{"changed": true}`、`{"files": ["…Controller.java"]}`，
+   或 `{"paths": ["POST /api/orders", "GET /api/orders/{id:\\d+}"]}`。
    只带你这一轮真的改过的接口，不要顺手传整包；`paths` 与 `files`/`changed` 同给时，只发两边都认的那些。
+   走 `changed` 或 `files` 之前，先把同样入参的 `list_endpoints` 结果贴进你的回答：IDE 那次确认只复述
+   工具说明，看不见这一批圈到的是哪几条，我得先看见才点允许。
 3. 停下就照停下规则办，然后照报回来的 `sent` 与 `batches` 写清单，别写你没传过的东西。
    `sent[].why` 说的是这一条被谁圈进来的，可以照它写清单里的「本轮改动」。
 
@@ -153,8 +156,11 @@ git、文件时间、你点名各自动了哪些文件，`said` 非空就是仓�
 不止这一轮，回包让你改用 `paths` 或 `files` 点名。上传要落在哪儿，仍然只认 `.openidea/code2api.toml`
 里答过的行，缺答案照 `missing` 停在原地。
 
-调用它，IDE 的项目窗口里会先弹一次确认，列出这些路径和它们要落到的 Apifox 项目。**你点允许它才发**。
-这是有意的：让 agent 能静默改远端不是省事，是开洞。
+调用它，IDE 的项目窗口里会先弹一次确认，**你点允许它才发**。但要看清那道确认写的是什么：宿主把插件
+声明的工具说明原样贴出来，并不列出这次要发的路径（`crates/ide-host/src/mcp/mod.rs` 里 `confirm` 拿的
+就是说明文本）。你给的是 `paths`，人还能从说明下面看到你写的参数；你给的是 `changed` 或 `files`，
+那一屏就只剩「这个工具会上传接口」这句话，等于没问。所以走圈选这条路之前，先用同一套入参调一次
+`list_endpoints`，把圈到的行贴给我，我在窗口里点了才发。这是有意的：让 agent 能静默改远端不是省事，是开洞。
 
 成功返回：
 

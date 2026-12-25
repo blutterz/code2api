@@ -16,7 +16,9 @@ MCP 工具，`list_endpoints` 和 `upload_apifox`。
   `changed`（按 git 未提交和上次提交之后的文件时间圈），接口就从源码里读出来，抄错的机会没有了。
   两条工具都不弹问题：路径对不上、圈到的与点名的没有交集，就整批不发并说清为什么；
   没答过的去处整批停下并说出缺哪一行，绝不替你编 Apifox 项目 ID 或目录名。上传那条标了
-  destructive，IDE 会先在自己的窗口里问一次。IDE 里的 agent 装好就认得，IDE 外面的连
+  destructive，IDE 会先在自己的窗口里问一次；问的那一屏复述的是工具说明，不是这一批的路径，
+  所以让它按仓库圈之前，先让它把 `list_endpoints {"changed": true}` 的结果贴出来。
+  IDE 里的 agent 装好就认得，IDE 外面的连
   `openidea --mcp-stdio` 也能用（前提：OpenIDEA 开着、工程开在窗口里、Settings › Agents ›
   MCP Server 打开）；贴给 AI 的规则模板在 [docs/agent-rules.md](docs/agent-rules.md)。
 - **改完就能传**：读的是编辑器里的当前内容，不保存也能扫、能传；整个过程不起进程、不发请求，服务起不来
