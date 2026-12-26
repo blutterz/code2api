@@ -1,6 +1,6 @@
 id = "blutterz.code2api"
 name = "API 接口文档 · code2api"
-version = "0.7.2"
+version = "0.7.3"
 description = "把 Spring 与 JAX-RS（Java/Kotlin）的控制器源码直接读成 OpenAPI 3 文档：路径、占位符、泛型嵌套都按源码算，字段带约束和注释。结果列在 Endpoints 面板，可上传 Apifox 或导出 openapi.json，AI 收尾也能自己传。"
 description-file = "description.md"
 authors = ["blutter"]

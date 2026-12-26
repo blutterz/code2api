@@ -1,3 +1,11 @@
+## 0.7.3
+
+**WebFlux 的控制器认全了，右键少点一下**
+
+- `Mono<User>` 出 `User` 的形状，`Flux<User>` 出数组，`@RequestBody Mono<User>` 的请求体按 `User` 算；函数式路由还是不认。
+- 不返回东西的处理器不再凭空声明一个响应体：`void`、`Unit`、`Mono<Void>`、`ResponseEntity<Void>` 都落一个空 `content`。
+- 上传、导出、扫描三条命令从 code2api 子菜单里提上来，右键一次就能点到，标题也跟着缩短了。
+
 ## 0.7.2
 
 **圈这一批接口，不必再报路径**
