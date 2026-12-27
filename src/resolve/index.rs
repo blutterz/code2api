@@ -43,10 +43,29 @@ pub struct Index {
 }
 
 impl Index {
+    /// Sources read between two words to the caller: often enough that a call which began a task
+    /// keeps its budget, rare enough that the status bar does not flicker.
+    const WATCH: usize = 120;
+
     /// Parses the listed source paths; every other path is ignored rather than an error. Build
     /// output is skipped, so a caller may hand the whole tree.
     pub fn scan(src: &dyn Sources, paths: &[String]) -> Self {
+        Self::watched(src, paths, &mut |_| {})
+    }
+
+    /// Parses every source the project offers.
+    pub fn scan_all(src: &dyn Sources) -> Self {
+        let paths = src.paths();
+        Self::scan(src, &paths)
+    }
+
+    /// As [`Index::scan`], telling the caller how far it got after every [`Index::WATCH`] sources.
+    /// Reading a project of a few thousand files costs more CPU than one bare host call is budgeted
+    /// for, and the host hands out the rest only to a call that keeps saying it is alive: this is
+    /// where a scan learns it might need that, without the parser layers knowing what a host is.
+    pub fn watched(src: &dyn Sources, paths: &[String], progress: &mut dyn FnMut(usize)) -> Self {
         let mut me = Index::default();
+        let mut read = 0usize;
         for path in paths {
             if super::is_build_output(path) {
                 continue;
@@ -63,14 +82,19 @@ impl Index {
             }
             let model = parse(path, &text, kotlin);
             me.insert(model);
+            read += 1;
+            if read.is_multiple_of(Self::WATCH) {
+                progress(read);
+            }
         }
+        progress(read);
         me
     }
 
-    /// Parses every source the project offers.
-    pub fn scan_all(src: &dyn Sources) -> Self {
+    /// As [`Index::scan_all`], reporting as it reads.
+    pub fn scan_all_watched(src: &dyn Sources, progress: &mut dyn FnMut(usize)) -> Self {
         let paths = src.paths();
-        Self::scan(src, &paths)
+        Self::watched(src, &paths, progress)
     }
 
     /// Adds one parsed file and every type it declares.
@@ -228,5 +252,26 @@ mod tests {
         assert!(index.model("core/src/main/resources/application.yml").is_none());
         let kotlin = index.model("core/src/main/java/com/acme/user/User.kt").unwrap();
         assert!(kotlin.kotlin);
+    }
+
+    #[test]
+    fn a_wide_project_hears_from_the_scan_as_it_reads() {
+        let mut src = MemorySources::new();
+        for at in 0..300 {
+            src.add(&format!("core/src/main/java/com/acme/C{at}.java"), "package com.acme;\nclass C {}");
+        }
+        let mut seen = Vec::new();
+        let index = Index::scan_all_watched(&src, &mut |read| seen.push(read));
+        assert_eq!(index.len(), 300);
+        assert_eq!(seen, vec![120, 240, 300], "one word per chunk, then where it landed");
+    }
+
+    #[test]
+    fn a_scan_that_reports_reads_what_a_silent_one_reads() {
+        let mut seen = Vec::new();
+        let watched = Index::scan_all_watched(&tree(), &mut |read| seen.push(read));
+        let plain = Index::scan_all(&tree());
+        assert_eq!(watched.len(), plain.len(), "the report changes nothing about what is parsed");
+        assert_eq!(seen, vec![2], "a small project only ever says where it ended");
     }
 }

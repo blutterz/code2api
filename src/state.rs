@@ -11,7 +11,7 @@ use crate::openapi::{self, Built};
 use crate::resolve::{Classes, Config, Index, Sources, is_build_output};
 use crate::route::{Route, scan};
 use openidea_plugin::endpoints::Endpoint;
-use openidea_plugin::{Error, Invocation, Location, Position, Project, Range, host};
+use openidea_plugin::{Error, Invocation, Location, Position, Project, Range, Task, host};
 use std::collections::BTreeSet;
 
 /// Source files read per project. Past this a scan keeps the files it listed and says so, rather
@@ -22,6 +22,10 @@ const SETTINGS_LIMIT: u32 = 500;
 
 /// The host's limits for one endpoint. Longer than these, the route is left out of the panel.
 const MAX_PATH: usize = 8192;
+
+/// Sources read before a scan starts reporting. Below this a project finishes inside the budget one
+/// bare call is handed, and a task that comes and goes within a refresh is noise in the status bar.
+const TASK_AFTER: usize = 400;
 
 /// What a scan found: the routes, the sources they were read from, and the files that cost a
 /// complaint on the way. The index and the config stay so an upload can read the field models the
@@ -180,8 +184,20 @@ impl Host {
     }
 
     /// Parses the project and answers what HTTP it serves.
+    ///
+    /// A project of a couple thousand sources costs more CPU than one bare host call is given, and
+    /// the host widens a call's share only while that call reports a task, so a read past
+    /// [`TASK_AFTER`] says how far it got instead of being stopped in the middle of a project.
     pub fn report(&self) -> Report {
-        let mut index = Index::scan_all(self);
+        let mut task: Option<Task> = None;
+        let mut index = Index::scan_all_watched(self, &mut |read| {
+            if read < TASK_AFTER {
+                return;
+            }
+            let task = task.get_or_insert_with(|| host::begin_task("code2api: 读取这个工程的接口", false));
+            task.report(read as u32, None, Some(&format!("已读 {read} 个源文件")));
+        });
+        drop(task);
         let mut cfg = Config::load_with(self, &prefs());
         let routes = scan(&index, &mut cfg);
         let files = index.models().count();
