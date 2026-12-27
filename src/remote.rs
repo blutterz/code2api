@@ -1,9 +1,15 @@
-//! What this repository answered last, remembered across its checkouts.
+//! What this repository answered last, and which uploads a person already agreed to, remembered
+//! across its checkouts.
 //!
 //! The project's own file stays the only data an upload reads once it exists. This serves the first
 //! upload of a fresh clone or worktree of a repository this machine has already answered for: the
 //! answers are prefilled from a store keyed by the remote's identity, and the confirmation says so in
 //! plain words. Editing and clearing go through the file; this only follows it.
+//!
+//! The second half is not an answer and must never be read as one. A confirmed destination says only
+//! that a person saw that Apifox project on screen and agreed to send into it, which is what an
+//! upload from outside the window checks before it sends. The answers move with the file, so a
+//! destination the file starts naming that nobody agreed to is unconfirmed again by itself.
 
 use crate::mapping::Mapping;
 use openidea_plugin::host;
@@ -38,7 +44,7 @@ pub fn identity(url: &str) -> Option<String> {
 
 /// The store key for the open project's repository: its remote's identity, or, for a linked worktree
 /// with no remote to go by, the main checkout it hangs off. `None` means no memory applies.
-fn key(scope: &str) -> Option<String> {
+fn origin(scope: &str) -> Option<String> {
     let project = host::project_of(scope)?;
     let remotes = project.vcs_remotes().unwrap_or_default();
     let url = remotes
@@ -48,12 +54,33 @@ fn key(scope: &str) -> Option<String> {
         .map(|(_, url)| url.clone())
         .filter(|url| !url.trim().is_empty());
     if let Some(url) = url {
-        return Some(format!("remote-{}", identity(&url)?));
+        return identity(&url);
     }
     // A linked worktree keeps a `.git` file pointing into the main checkout's directory.
     let link = project.read_file(".git").ok()?.replace('\\', "/");
     let main = link.trim().strip_prefix("gitdir: ")?.rsplit_once("/.git/worktrees/")?.0;
-    (!main.is_empty()).then(|| format!("remote-dir-{main}"))
+    (!main.is_empty()).then(|| format!("dir-{main}"))
+}
+
+/// The answers' memory: kept only for a folder this machine can tie to a repository, since an answer
+/// inherited from an unrelated checkout would be a guess about someone else's project.
+fn key(scope: &str) -> Option<String> {
+    Some(format!("remote-{}", origin(scope)?))
+}
+
+/// Where a checkout's confirmed destinations hang: its repository's identity when it has one, so a
+/// second clone of the same remote starts as trusted, else the directory it sits in. Never absent,
+/// because a record with nowhere to go would be an upload that can never run outside the window —
+/// which for a folder in no repository at all is a sharper answer than a stranger's remote would give.
+fn trust_key(scope: &str) -> String {
+    match origin(scope) {
+        Some(from) => format!("trust-{from}"),
+        None => format!("trust-dir-{}", folder(scope)),
+    }
+}
+
+fn folder(scope: &str) -> String {
+    scope.trim().trim_end_matches(['/', '\\']).to_string()
 }
 
 /// The answers remembered for this repository, already read as a mapping. A store that cannot be
@@ -71,14 +98,60 @@ pub fn remember(scope: &str, map: &Mapping) {
     }
 }
 
-/// Drops what was remembered, for 清除全部重来, answering whether there was anything to drop.
-pub fn forget(scope: &str) -> bool {
-    let Some(key) = key(scope) else {
-        return false;
+/// Drops what this machine kept for the repository, for 清除全部重来, answering which halves were there
+/// to drop: the answers it remembered, and the destinations a person agreed to. Starting over means
+/// agreeing to the places again too, which is the half an upload outside the window reads.
+pub fn forget(scope: &str) -> (bool, bool) {
+    let trust = trust_key(scope);
+    let was = |target: &str| {
+        let there = host::storage::get(target).ok().flatten().is_some();
+        let _ = host::storage::delete(target);
+        there
     };
-    let had = host::storage::get(&key).ok().flatten().is_some();
-    let _ = host::storage::delete(&key);
-    had
+    match key(scope) {
+        Some(answers) => (was(&answers), was(&trust)),
+        None => (false, was(&trust)),
+    }
+}
+
+/// How many destinations one repository keeps. Room for the projects a token reaches; past that the
+/// record is a list nobody can read, and the entry a machine stopped visiting is the one worth least.
+const TRUSTED: usize = 24;
+
+/// The Apifox projects a person on this machine agreed to send this repository's interfaces into, as
+/// `base|project` pairs, oldest first. A store this version cannot read line by line answers with
+/// nothing, which is the honest way to be unsure: the upload asks, or refuses to go headless.
+pub fn trusted(scope: &str) -> Vec<(String, String)> {
+    host::storage::get(&trust_key(scope)).ok().flatten().map(|text| pairs(&text)).unwrap_or_default()
+}
+
+/// Records that a person saw this destination and agreed to it: through the go-ahead of a run they
+/// started, or through the page that picks the project. Nothing an upload does on its own writes here.
+pub fn trust(scope: &str, base: &str, project: &str) {
+    if base.is_empty() || project.is_empty() {
+        return;
+    }
+    let key = trust_key(scope);
+    let said = (base.to_string(), project.to_string());
+    let mut kept = host::storage::get(&key).ok().flatten().map(|text| pairs(&text)).unwrap_or_default();
+    kept.retain(|have| *have != said);
+    kept.push(said);
+    if kept.len() > TRUSTED {
+        kept.drain(..kept.len() - TRUSTED);
+    }
+    let text = kept.iter().map(|(base, project)| format!("{base}|{project}")).collect::<Vec<_>>().join("\n");
+    let _ = host::storage::set(&key, &text);
+}
+
+/// One `base|project` per line, the shape the record is kept in. The address is split off the last
+/// separator, since a url may hold one and an id written by Apifox never does.
+fn pairs(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (base, project) = line.rsplit_once('|')?;
+            (!base.is_empty() && !project.is_empty()).then(|| (base.to_string(), project.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -114,5 +187,19 @@ mod tests {
         assert_eq!(identity("D:\\repos\\code2api"), None);
         assert_eq!(identity("file:///srv/git/code2api.git"), None);
         assert_eq!(identity(""), None);
+    }
+
+    #[test]
+    fn a_confirmation_names_both_halves_of_a_destination() {
+        let kept =
+            pairs("https://api.apifox.cn|1024\nhttps://saas.example.com|7\n\nhalf\n|9\n8|\nhttps://api.apifox.cn|1025");
+        assert_eq!(
+            kept,
+            vec![
+                ("https://api.apifox.cn".to_string(), "1024".to_string()),
+                ("https://saas.example.com".to_string(), "7".to_string()),
+                ("https://api.apifox.cn".to_string(), "1025".to_string()),
+            ]
+        );
     }
 }

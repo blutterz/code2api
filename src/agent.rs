@@ -8,6 +8,13 @@
 //! mode of [`crate::apifox`]. Nothing here invents a destination either: an Apifox project id that was
 //! never written down is how an interface lands in somebody else's document.
 //!
+//! Two refusals hold a call to what a person already agreed to. A destination is only yours once someone
+//! said yes to that project inside the IDE, and the record of it lives outside the repository, so editing
+//! the project's own file cannot point an agent at a new project by itself. And a batch the repository
+//! picked rather than a path the caller typed has to have been shown first: the host's confirmation for
+//! `upload_apifox` repeats this file's own description rather than the paths about to be sent, so the
+//! showing is `list_endpoints`, and the upload only sends what that last handed out.
+//!
 //! The answers are JSON as text, which is what the host carries back: a model reads the fields, and a
 //! person reading the same call sees the same words the upload's balloon says.
 
@@ -56,7 +63,7 @@ impl McpProvider for Code2Api {
         match tool {
             "list_endpoints" => {
                 let args = read(tool, arguments, &["filter", "files", "changed"])?;
-                listed(&host, &report.routes, &scope, &args)
+                self.listed(&host, &report.routes, &scope, &args)
             }
             "upload_apifox" => {
                 let args = read(tool, arguments, &["paths", "files", "changed"])?;
@@ -159,6 +166,21 @@ impl Code2Api {
                 "hint": format!("一条都没发：把这些答案先写进 {PATH}，或先在 IDE 里手动传一次。"),
             })
             .to_string());
+        }
+        // What the repository picked rather than what was named, the caller cannot be trusted to have
+        // shown anyone: the host's own confirmation for this tool repeats its description instead of the
+        // paths, so the batch a person agreed to is the one `list_endpoints` handed out. The same
+        // arguments leave the same mark behind, and answers moved since the showing count as a new batch.
+        if circ.is_some() {
+            let mark = apifox::fingerprint(scope, &hits);
+            if self.preview.as_deref() != Some(mark.as_str()) {
+                return Ok(json!({
+                    "sent": [],
+                    "circle": from,
+                    "hint": "一条都没发：这一批是仓库圈的，先用人看得懂的样子摊出来。用同样的入参调一次 list_endpoints，把 endpoints 与 missing 给人看过，再调本工具。",
+                })
+                .to_string());
+            }
         }
         let mut rows: Vec<(String, Outcome)> = Vec::new();
         let said = match self.uploaded(host, report, &hits, true, &mut |label, outcome| {
@@ -363,39 +385,48 @@ fn distance(one: &str, other: &str) -> usize {
 /// was asked for, since copying nine hundred lines to a model answers no question. `missing` goes with
 /// both — it is the list of what has to be answered before anything can be sent, read off the batch the
 /// call would actually take.
-fn listed(host: &Host, routes: &[Route], scope: &str, args: &Value) -> Result<String, Error> {
-    let want = text(args, "filter")?.map(|one| one.trim().to_lowercase()).filter(|one| !one.is_empty());
-    let circ = circle(host, routes, args)?;
-    let picked = circ.as_ref().map_or(routes, |one| one.picked.as_slice());
-    let owed = apifox::owed(scope, picked);
-    if want.is_none() && circ.is_none() {
-        return Ok(json!({
-            "counts": { "total": routes.len() },
+impl Code2Api {
+    fn listed(&mut self, host: &Host, routes: &[Route], scope: &str, args: &Value) -> Result<String, Error> {
+        let want = text(args, "filter")?.map(|one| one.trim().to_lowercase()).filter(|one| !one.is_empty());
+        let circ = circle(host, routes, args)?;
+        let picked = circ.as_ref().map_or(routes, |one| one.picked.as_slice());
+        let owed = apifox::owed(scope, picked);
+        if want.is_none() && circ.is_none() {
+            return Ok(json!({
+                "counts": { "total": routes.len() },
+                "missing": owed,
+                "note": "给了 filter 才列接口：路径、类名、方法名里的任意一段都算。给了 changed 或 files 就只列这一轮动过的那些。还缺的答案在 missing 里。",
+            })
+            .to_string());
+        }
+        let found = routes
+            .iter()
+            .filter(|route| want.as_deref().is_none_or(|word| says(route).contains(word)))
+            .filter(|route| circ.as_ref().is_none_or(|one| one.picked.iter().any(|have| same(have, route))))
+            .cloned()
+            .collect::<Vec<Route>>();
+        let map = Mapping::load(scope).unwrap_or_default();
+        let book = apifox::trust_book(scope);
+        let who = circ.as_ref().map(|one| &one.touched);
+        let rows = found.iter().take(SHOW).map(|route| landing(&map, route, who, &book)).collect::<Vec<_>>();
+        // A round the repository picked is a batch nobody named, so this answer is the showing: what an
+        // upload may then send is exactly what was written out here, at this state of the file.
+        if circ.is_some() {
+            self.preview = Some(apifox::fingerprint(scope, &found));
+        }
+        let mut out = json!({
+            "endpoints": rows,
+            "counts": { "matched": found.len(), "total": routes.len() },
+            "truncated": found.len() > rows.len(),
             "missing": owed,
-            "note": "给了 filter 才列接口：路径、类名、方法名里的任意一段都算。给了 changed 或 files 就只列这一轮动过的那些。还缺的答案在 missing 里。",
-        })
-        .to_string());
+        });
+        if let Some(one) = &circ {
+            out["circle"] = one.words();
+            out["silent"] = Value::Array(one.silent.iter().map(|name| Value::String(name.clone())).collect());
+            out["unknown"] = Value::Array(one.unknown.iter().map(|name| Value::String(name.clone())).collect());
+        }
+        Ok(out.to_string())
     }
-    let found = routes
-        .iter()
-        .filter(|route| want.as_deref().is_none_or(|word| says(route).contains(word)))
-        .filter(|route| circ.as_ref().is_none_or(|one| one.picked.iter().any(|have| same(have, route))))
-        .collect::<Vec<_>>();
-    let map = Mapping::load(scope).unwrap_or_default();
-    let who = circ.as_ref().map(|one| &one.touched);
-    let rows = found.iter().take(SHOW).map(|route| landing(&map, route, who)).collect::<Vec<_>>();
-    let mut out = json!({
-        "endpoints": rows,
-        "counts": { "matched": found.len(), "total": routes.len() },
-        "truncated": found.len() > rows.len(),
-        "missing": owed,
-    });
-    if let Some(one) = &circ {
-        out["circle"] = one.words();
-        out["silent"] = Value::Array(one.silent.iter().map(|name| Value::String(name.clone())).collect());
-        out["unknown"] = Value::Array(one.unknown.iter().map(|name| Value::String(name.clone())).collect());
-    }
-    Ok(out.to_string())
 }
 
 fn says(route: &Route) -> String {
@@ -409,7 +440,7 @@ fn says(route: &Route) -> String {
 /// directory it wants. Only its own project is inherited, which is why a row may bind a subtree to
 /// another Apifox project without answering for where inside it the interfaces land. `why` rides along
 /// only with a circle, where the project rather than the caller chose the row.
-fn landing(map: &Mapping, route: &Route, touched: Option<&Touched>) -> Value {
+fn landing(map: &Mapping, route: &Route, touched: Option<&Touched>, book: &(String, Vec<(String, String)>)) -> Value {
     let mut out = json!({
         "method": verb(route),
         "path": route.path,
@@ -434,6 +465,9 @@ fn landing(map: &Mapping, route: &Route, touched: Option<&Touched>) -> Value {
                 "project": view::word(project, false),
                 "folder": view::word(folder, false),
                 "models": view::word(models, false),
+                // Whether a person on this machine already said yes to writing there. `false` is the one
+                // thing an upload from outside will stop on, so it is worth reading before sending.
+                "confirmed": apifox::agrees(&book.1, &book.0, &project.value),
             }),
         );
     }

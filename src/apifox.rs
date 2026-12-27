@@ -300,7 +300,73 @@ pub fn owed(scope: &str, routes: &[Route]) -> Vec<String> {
             mapping::PATH
         ));
     }
+    // A destination the file states as a number can be weighed against what a person agreed to without
+    // asking anything, so it belongs here: an upload from outside the window refuses it either way, and
+    // learning it now costs no request. A cell written in words is resolved by the run itself, which is
+    // where that one gets stopped.
+    let kept = remote::trusted(scope);
+    let elsewhere = routes
+        .iter()
+        .map(|route| route.module.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|module| {
+            let cell = map.row_for(module).map_or(&map.project, |row| row.project.or_above(&map.project));
+            looks_like_id(cell.value.trim()) && !agrees(&kept, &settings.base, &cell.value)
+        })
+        .map(|module| format!("「{module}」"))
+        .collect::<Vec<_>>();
+    if !elsewhere.is_empty() {
+        out.push(format!(
+            "{} 要去的 Apifox 项目在这台机器上没人确认过：先在 IDE 里手动传一次，或用 code2api: 选择上传到哪个 Apifox 项目 认下它",
+            elsewhere.join("、")
+        ));
+    }
     out
+}
+
+/// Whether a destination is one a person agreed to on this machine. Only a project named by number
+/// counts: the words in a cell are read off the same file this record exists to check, so trusting them
+/// would be the token asking its own permission.
+pub fn agrees(kept: &[(String, String)], base: &str, cell: &str) -> bool {
+    let cell = cell.trim();
+    looks_like_id(cell) && kept.iter().any(|(where_, known)| where_ == base && known == cell)
+}
+
+/// The address an upload would write to and the destinations a person agreed to there, for the table
+/// that shows where a batch is bound without asking anything of Apifox.
+pub fn trust_book(scope: &str) -> (String, Vec<(String, String)>) {
+    match Settings::read(scope, Mode::Headless) {
+        Ok(settings) => (settings.base, remote::trusted(scope)),
+        Err(_) => (String::new(), Vec::new()),
+    }
+}
+
+/// The batch an upload would send, spelled so that a preview and the run can be compared: the interfaces
+/// as `METHOD /path`, the project each module's batch is bound to as the file writes it, and the file's
+/// own size and time. Read off the disk, the way an upload reads it, so an answer changed after the
+/// preview shows up here as a different batch rather than as one that was already shown.
+pub fn fingerprint(scope: &str, routes: &[Route]) -> String {
+    let Ok(settings) = Settings::read(scope, Mode::Headless) else {
+        return String::new();
+    };
+    let map = settings.map.borrow();
+    let mut lines = vec![settings.base.clone()];
+    lines.push(match mapping::Mapping::stamp(scope) {
+        Some((bytes, mtime)) => format!("file {bytes} {}", mtime.unwrap_or_default()),
+        None => "file none".to_string(),
+    });
+    lines.extend(routes.iter().map(|route| route.module.as_str()).collect::<BTreeSet<_>>().into_iter().map(|module| {
+        let cell = map.row_for(module).map_or(&map.project, |row| row.project.or_above(&map.project));
+        format!("{module} → {}|{}", cell.value, cell.named)
+    }));
+    lines.extend(
+        routes
+            .iter()
+            .map(|route| format!("{} {}", route.method.as_deref().unwrap_or("ANY"), route.path))
+            .collect::<BTreeSet<_>>(),
+    );
+    lines.join("\n")
 }
 
 fn run(
@@ -343,8 +409,22 @@ fn run(
     // A type the source left vague is not a failed upload, so it is logged rather than said on
     // screen: `R<*>` says the controller never named it, and a count beside 新增 34 reads as a loss.
     told(&batches, |b| &b.built.notes, "类型没能完全展开");
+    // A destination nobody has agreed to stops a run that has no screen to ask on. The project's own
+    // file may name any project the token reaches, and the host's confirmation for the tool repeats the
+    // tool's description instead of the places about to be written, so the file cannot stand in for a
+    // person: the batch waits until one has said yes to that project in the IDE.
+    if mode == Mode::Headless
+        && let Some(said) = settings.unconfirmed(&batches)
+    {
+        return Err(Error::Failed(said));
+    }
     if task.is_cancelled() || !settings.confirm(title, &batches, skipped, unreadable, &ambiguous)? {
         return settings.halt("已取消上传。");
+    }
+    // The go-ahead named every destination this run would write, so agreeing to it is what makes those
+    // places this machine's answer. Only a run a person watched records them.
+    if mode == Mode::Live {
+        settings.trust_targets(&batches);
     }
     let total = batches.len();
     let mut done = Outcome::default();
@@ -480,6 +560,11 @@ pub fn choose_project(scope: &str) -> Result<String, Error> {
     settings.usable()?;
     let before = settings.chosen();
     let chosen = settings.pick_project(before.as_deref())?;
+    if let Some(id) = chosen.as_deref() {
+        // A name picked out of Apifox's own list is the person saying which project this is, on the
+        // address the settings point at. That is the confirmation an upload from outside needs.
+        remote::trust(scope, &settings.base, id);
+    }
     Ok(match chosen {
         Some(id) => format!("本项目的接口上传到 Apifox 项目 {}。", settings.project_label(&id)),
         None => match before {
@@ -1130,6 +1215,39 @@ impl Settings {
             asked.push_str(&format!("\n{skipped} 个路径含未解析的占位符，这次不会上传。"));
         }
         self.ask_confirm("上传到 Apifox", &asked)
+    }
+
+    /// Remembers that a person read these destinations on screen and agreed to them. Called once the
+    /// go-ahead is answered, so a dismissed dialog, and a run that never reached it, confirm nothing.
+    fn trust_targets(&self, batches: &[Batch]) {
+        for batch in batches {
+            remote::trust(&self.scope, &self.base, &batch.target.place.project);
+        }
+    }
+
+    /// Where an upload started outside the window would write that nobody on this machine has agreed
+    /// to, named as the go-ahead names it. `None` means every place this run reaches is one a person
+    /// has already seen and said yes to, which is the only thing a file inside the repository cannot
+    /// answer for itself.
+    fn unconfirmed(&self, batches: &[Batch]) -> Option<String> {
+        let kept = remote::trusted(&self.scope);
+        let missing = batches
+            .iter()
+            .filter(|batch| !agrees(&kept, &self.base, &batch.target.place.project))
+            // Batches share a project and differ only by folder, and a project said yes to once is
+            // said yes to for the run.
+            .map(|batch| self.project_label(&batch.target.place.project))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("、");
+        if missing.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "这次要去的项目你从没在这台机器上确认过：{missing}。{} 里写着它，但工程文件不能替你点同意，无头上传也没有能列出落点的确认框，所以一条都没发。先在 IDE 里手动传一次，或用 code2api: 选择上传到哪个 Apifox 项目 确认它，再调本工具。",
+            mapping::PATH
+        ))
     }
 
     /// Which project to import into: the one this project's file names, else picked from Apifox's list
@@ -2316,8 +2434,10 @@ fn forget(key: &str) -> bool {
     had
 }
 
-/// 清除全部重来: the project's answer file back to the blank manual it starts with, and the answers
-/// the versions before it kept in `storage` gone. The next upload asks everything again.
+/// 清除全部重来: the project's answer file back to the blank manual it starts with, the answers the
+/// versions before it kept in `storage` gone, and the destinations this machine was told to write gone
+/// with them. The next upload asks everything again, and an upload from outside the window needs a
+/// person to agree to a project before it sends.
 pub fn forget_answers(scope: &str) -> Result<String, Error> {
     let had = match Mapping::load(scope) {
         Ok(map) => map.filled(),
@@ -2325,16 +2445,20 @@ pub fn forget_answers(scope: &str) -> Result<String, Error> {
         Err(_) => true,
     };
     let legacy = forget_legacy(scope);
-    let remembered = remote::forget(scope);
-    if !had && !legacy && !remembered {
+    let (remembered, agreed) = remote::forget(scope);
+    if !had && !legacy && !remembered && !agreed {
         return Ok(format!("{} 里没有记住任何去处，下次上传会照常问。", mapping::PATH));
     }
     Mapping::default().store(scope)?;
-    let also = match (legacy, remembered) {
-        (true, true) => "，连同旧版本存在插件存储里的答案和本仓库的远端记忆",
-        (true, false) => "，连同旧版本存在插件存储里的答案",
-        (false, true) => "，连同本仓库在这台机器上的远端记忆",
-        (false, false) => "",
+    let also = match (legacy, remembered, agreed) {
+        (true, true, true) => "，连同旧版本存在插件存储里的答案、这台机器记下的答案和确认过的落点",
+        (true, true, false) => "，连同旧版本存在插件存储里的答案和本仓库在这台机器上记下的答案",
+        (true, false, true) => "，连同旧版本存在插件存储里的答案和这台机器确认过的落点",
+        (true, false, false) => "，连同旧版本存在插件存储里的答案",
+        (false, true, true) => "，连同本仓库在这台机器上记下的答案和确认过的落点",
+        (false, true, false) => "，连同本仓库在这台机器上记下的答案",
+        (false, false, true) => "，连同这台机器确认过的落点",
+        (false, false, false) => "",
     };
     Ok(format!("已清空 {}{also}：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。", mapping::PATH,))
 }

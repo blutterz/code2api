@@ -355,7 +355,11 @@ fn answers_an_older_version_kept_move_into_the_file_and_go_away() {
     assert_eq!(kept.overwrite, "AUTO_MERGE");
     assert_eq!(kept.row_for("core").unwrap().folder.value, "7001", "the placement the old store held");
     assert_eq!(kept.row_for("api").unwrap().folder.value, "7002", "besides the one asked now");
-    assert!(mock.storage().is_empty(), "the old keys are dropped once the file has them");
+    let left = mock.storage();
+    assert!(
+        left.keys().all(|key| key.starts_with("trust-")),
+        "the old keys are dropped once the file has them, leaving only what a person agreed to: {left:?}"
+    );
 }
 
 /// A fresh checkout of a repository this machine has answered for: the remote's memory starts the
@@ -425,7 +429,7 @@ fn clearing_everything_forgets_the_remote_memory_too() {
     host::storage::set("remote-github.com/acme/erp", "project = \"2048\"\n").unwrap();
     assert_eq!(
         forget_answers(SCOPE).unwrap(),
-        "已清空 .openidea/code2api.toml，连同本仓库在这台机器上的远端记忆：下次上传会重新问。\
+        "已清空 .openidea/code2api.toml，连同本仓库在这台机器上记下的答案：下次上传会重新问。\
          设置页里写死的目录和导入方式仍按设置页走。"
     );
     assert!(!answers(SCOPE).filled());
@@ -1386,9 +1390,53 @@ fn forgetting_answers_brings_the_first_question_back() {
     assert_eq!(body["options"]["schemaOverwriteBehavior"], "KEEP_EXISTING", "asked again, answered differently");
     assert_eq!(
         forget_answers(SCOPE).unwrap(),
-        "已清空 .openidea/code2api.toml：下次上传会重新问。设置页里写死的目录和导入方式仍按设置页走。"
+        "已清空 .openidea/code2api.toml，连同这台机器确认过的落点：下次上传会重新问。\
+         设置页里写死的目录和导入方式仍按设置页走。",
+        "an upload a person agreed to also agreed to a project, and starting over takes that back"
     );
     assert_eq!(forget_answers(SCOPE).unwrap(), ".openidea/code2api.toml 里没有记住任何去处，下次上传会照常问。");
+}
+
+/// The go-ahead is the one place an upload says out loud where each batch lands. Agreeing to it is what
+/// makes those projects this machine's answer, and the record sits outside the repository, so the file
+/// cannot hand itself a new destination.
+#[test]
+fn a_go_ahead_answered_leaves_its_destinations_on_the_machine() {
+    let mock = remembered("1024", "AUTO_MERGE");
+    replies_with(&mock, counters(1, 0, 0, 0, json!([])));
+    assert_eq!(send(&routes(), "shop").unwrap(), "接口 新增 1、更新 0、跳过 0");
+    assert_eq!(
+        mock.storage().get("trust-dir-/home/dev/shop").map(String::as_str),
+        Some("https://api.apifox.com|1024"),
+        "the address and the project, as the go-ahead named them"
+    );
+}
+
+/// A dialog nobody answered agreed to nothing: the run that stopped on a dismissed question leaves this
+/// machine as unsure about the project as it was.
+#[test]
+fn a_dismissed_go_ahead_confirms_nothing() {
+    let mock = granted_host(SCOPE);
+    wrote(&mock, "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\n");
+    mock.answer_next_prompt(None);
+    replies_with(&mock, counters(1, 0, 0, 0, json!([])));
+    assert_eq!(send(&routes(), "shop").unwrap(), "已取消上传。");
+    assert_eq!(mock.storage().get("trust-dir-/home/dev/shop"), None, "a question dismissed is not an answer");
+}
+
+/// Picking the project from Apifox's own list is a person saying which project this is, so it counts the
+/// way an answered go-ahead does, without an upload going out.
+#[test]
+fn choosing_the_project_agrees_to_writing_into_it() {
+    let mock = granted_host(SCOPE);
+    replies_with(&mock, projects_response());
+    mock.answer_next_prompt(Some(&["2048"]));
+    assert_eq!(choose_project(SCOPE).unwrap(), "本项目的接口上传到 Apifox 项目 「演示项目」(2048)。");
+    assert_eq!(
+        mock.storage().get("trust-dir-/home/dev/shop").map(String::as_str),
+        Some("https://api.apifox.com|2048"),
+        "the picked project needs no upload to be agreed to"
+    );
 }
 
 /// The IDE fills `{{secret:…}}` in a request body with the account's real values on the way out, so

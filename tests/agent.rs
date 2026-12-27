@@ -3,17 +3,31 @@
 //! have written in `.openidea/code2api.toml` — so the first half is about what happens when it is, and
 //! when it is not. The second half is about who decides the batch: the agent's own paths, the project's
 //! git, or the two agreeing, and the answer that has to carry the evidence because no dialog shows it.
+//! The last is about the two things a call from outside the window cannot decide for itself: which
+//! Apifox project a person agreed to write into, and which batch was shown to anyone before it left.
 
 use code2api::Code2Api;
 use code2api::mapping::PATH;
 use openidea_plugin::CommitInfo;
 use openidea_plugin::HttpResponse;
 use openidea_plugin::McpProvider;
+use openidea_plugin::host;
 use openidea_plugin::mock::MockHost;
 use serde_json::{Value, json};
 
 const SCOPE: &str = "/home/dev/shop";
 const GRANTED: &[&str] = &["project.read", "project.write", "storage", "secrets", "vcs.read", "net:api.apifox.com"];
+/// The address an upload writes to when the settings name no private deployment.
+const SAAS: &str = "https://api.apifox.com";
+/// Where this folder's confirmations hang while it belongs to no repository: the fallback the record
+/// uses when there is no remote to tie a checkout to.
+const TRUSTED: &str = "trust-dir-/home/dev/shop";
+
+/// The projects one token reaches, so a destination written in words can be read as a number.
+const LIST: &str = r#"{"data":[
+  {"id":1024,"name":"宠物店ERP","team":{"id":1,"name":"默认团队"}},
+  {"id":"2048","name":"演示项目","description":"sample"}
+]}"#;
 
 const CONTROLLER: &str = "package com.shop;\n\
      import org.springframework.web.bind.annotation.*;\n\
@@ -58,12 +72,14 @@ const ANSWERED: &str = "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-o
                         moved = \"KEEP\"\n\n[[module]]\nmodule = \"core\"\nfolder = \"后端\"\n\
                         schema-folder = \"501\"\n";
 
-/// A host with the project open, the token filled, and the answers in its file.
+/// A host with the project open, the token filled, the answers in its file, and the destination those
+/// answers name agreed to on this machine: the state a first manual upload leaves behind.
 fn ready(files: &[(&str, &str)]) -> MockHost {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(SCOPE));
     mock.set_secret("apifox_token", "tok-1");
     mock.add_file(PATH, ANSWERED);
+    host::storage::set(TRUSTED, &format!("{SAAS}|1024")).unwrap();
     for (path, text) in files {
         mock.add_file(path, text);
     }
@@ -93,7 +109,13 @@ fn commit(when: i64) -> CommitInfo {
 }
 
 fn call(mock: &MockHost, tool: &str, args: Value) -> Value {
-    let said = Code2Api::default().call(tool, &args.to_string(), &mock.invocation()).expect("the tool answered");
+    asked(mock, tool, args, &mut Code2Api::default())
+}
+
+/// One plugin instance carrying both calls, which is how the IDE holds it between the two tools: what an
+/// upload may send is the batch the listing last wrote out, and that memory lives on the instance.
+fn asked(mock: &MockHost, tool: &str, args: Value, plugin: &mut Code2Api) -> Value {
+    let said = plugin.call(tool, &args.to_string(), &mock.invocation()).expect("the tool answered");
     serde_json::from_str(&said).expect("the answer is the JSON the tool says it is")
 }
 
@@ -210,7 +232,11 @@ fn a_listing_names_the_paths_and_the_answers_that_are_still_owed() {
     assert_eq!(sent(&mock), Vec::<String>::new(), "reading the project asks nothing of the network");
 
     let placed = call(&mock, "list_endpoints", json!({ "filter": "pageList" }));
-    assert_eq!(placed["endpoints"][0]["target"], json!({ "project": "1024", "folder": "后端", "models": "501" }));
+    assert_eq!(
+        placed["endpoints"][0]["target"],
+        json!({ "project": "1024", "folder": "后端", "models": "501", "confirmed": true }),
+        "the row says whether anyone agreed to the project it points at"
+    );
 }
 
 /// A row naming a module places it; a row naming its parent only says which project the subtree is sent
@@ -264,12 +290,11 @@ fn a_document_naming_a_secret_still_stops_a_headless_upload() {
 fn a_named_file_uploads_the_interfaces_the_source_says_it_holds() {
     let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
     mock.on_fetch(move |_| Ok(imported()));
+    let mut plugin = Code2Api::default();
 
-    let answer = call(
-        &mock,
-        "upload_apifox",
-        json!({ "files": ["/home/dev/shop/core/src/main/java/com/shop/OperatorController.java"] }),
-    );
+    let files = json!({ "files": ["/home/dev/shop/core/src/main/java/com/shop/OperatorController.java"] });
+    asked(&mock, "list_endpoints", files.clone(), &mut plugin);
+    let answer = asked(&mock, "upload_apifox", files, &mut plugin);
     assert_eq!(
         answer["sent"],
         json!([
@@ -305,7 +330,10 @@ fn an_uncommitted_patch_names_the_paths_the_agent_does_not_have_to_remember() {
     );
     mock.on_fetch(move |_| Ok(imported()));
 
-    let answer = call(&mock, "upload_apifox", json!({ "changed": true }));
+    let mut plugin = Code2Api::default();
+    let round = json!({ "changed": true });
+    asked(&mock, "list_endpoints", round.clone(), &mut plugin);
+    let answer = asked(&mock, "upload_apifox", round, &mut plugin);
     assert_eq!(
         answer["sent"],
         json!([{ "method": "GET", "path": "/basic/wallet/health", "module": "core", "why": "git 未提交" }]),
@@ -370,7 +398,10 @@ fn paths_and_a_circle_have_to_name_the_same_interface() {
     assert_eq!(answer["circle"]["endpoints"], json!(1), "the circle saw the one it had: {answer}");
     assert_eq!(sent(&mock), Vec::<String>::new());
 
-    let agreed = call(&mock, "upload_apifox", json!({ "paths": ["GET /basic/wallet/health"], "changed": true }));
+    let mut plugin = Code2Api::default();
+    let both = json!({ "paths": ["GET /basic/wallet/health"], "changed": true });
+    asked(&mock, "list_endpoints", json!({ "changed": true }), &mut plugin);
+    let agreed = asked(&mock, "upload_apifox", both, &mut plugin);
     assert_eq!(agreed["sent"].as_array().expect("both agree on this one").len(), 1);
 }
 
@@ -438,4 +469,135 @@ fn a_listing_can_ask_the_project_what_this_round_touched() {
     assert_eq!(answer["counts"], json!({ "matched": 1, "total": 3 }));
     assert_eq!(answer["circle"]["files"], json!({ "git": 1, "recent": 0, "named": 0 }));
     assert_eq!(sent(&mock), Vec::<String>::new(), "reading stays reading");
+}
+
+/// The answer file may name any project the token reaches, which is why naming one is not an order to
+/// write into it. A destination nobody agreed to on this machine stops the call, and the answer says where
+/// to agree instead of sending the document to find out.
+#[test]
+fn a_destination_nobody_agreed_to_stops_an_upload_that_cannot_ask() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    host::storage::set(TRUSTED, &format!("{SAAS}|2048")).unwrap();
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "paths": ["POST /basic/operator/pageList"] }));
+    assert_eq!(answer["sent"], json!([]), "a project the file started naming is not a place to send: {answer}");
+    let missing = answer["missing"].as_array().expect("what the call is owed: {answer}");
+    assert!(
+        missing.iter().any(|one| one.as_str().unwrap_or_default().contains("没人确认过")),
+        "and it says so: {missing:?}"
+    );
+    assert_eq!(sent(&mock), Vec::<String>::new(), "nothing left the machine on an agreement nobody gave");
+}
+
+/// A destination written in words resolves only while the run reads it, so the refusal belongs there too:
+/// the listing cannot say whether 宠物店ERP is a project anyone agreed to, and the upload finds out and
+/// stops before the first byte of the import goes out.
+#[test]
+fn a_project_named_in_words_is_refused_once_the_run_knows_its_number() {
+    let mock = MockHost::install().with_capabilities(GRANTED);
+    mock.set_project_root(Some(SCOPE));
+    mock.set_secret("apifox_token", "tok-1");
+    mock.add_file(
+        PATH,
+        "project = \"宠物店ERP\"\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\nmoved = \"KEEP\"\n\n\
+         [[module]]\nmodule = \"core\"\nfolder = \"后端\"\nschema-folder = \"501\"\n",
+    );
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    host::storage::set(TRUSTED, &format!("{SAAS}|2048")).unwrap();
+    let list = HttpResponse { status: 200, headers: vec![], body: LIST.as_bytes().to_vec() };
+    mock.on_fetch(move |request| match request.url.contains("user-projects") {
+        true => Ok(list.clone()),
+        false => Ok(imported()),
+    });
+
+    let answer = call(&mock, "upload_apifox", json!({ "paths": ["POST /basic/operator/pageList"] }));
+    let stopped = answer["stopped"].as_str().expect("the run says where it stopped: {answer}");
+    assert!(stopped.contains("1024"), "the project it would have written is named: {stopped}");
+    assert!(stopped.contains("确认过"), "and why it did not: {stopped}");
+    assert_eq!(sent(&mock), Vec::<String>::new());
+}
+
+/// The confirmation follows the repository rather than the folder, which is what makes it hold for the
+/// second clone of a remote this machine already sent to.
+#[test]
+fn a_confirmation_carries_to_another_checkout_of_the_same_repository() {
+    let mock = MockHost::install().with_capabilities(GRANTED);
+    mock.set_project_root(Some("/home/dev/second-shop"));
+    mock.set_secret("apifox_token", "tok-1");
+    mock.set_vcs_remotes(&[("origin", "git@github.com:acme/erp.git")]);
+    mock.add_file(PATH, ANSWERED);
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    host::storage::set("trust-github.com/acme/erp", &format!("{SAAS}|1024")).unwrap();
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "paths": ["POST /basic/operator/pageList"] }));
+    assert_eq!(answer["sent"].as_array().expect("the checkout of an answered repository sends: {answer}").len(), 1);
+    assert_eq!(sent(&mock).len(), 1);
+}
+
+/// A round the repository picked is a batch nobody typed, and the host's confirmation for the tool names
+/// the tool rather than the interfaces: so the batch has to have been written out for a person to read,
+/// and an upload with no listing behind it answers with what it would have sent instead of sending it.
+#[test]
+fn a_circled_round_waits_to_be_written_out_as_a_list_first() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    mock.set_vcs_reads(
+        vec![commit(1_700_000_000)],
+        "core/src/main/java/com/shop/OperatorController.java",
+        vec![],
+        Some("+++ b/core/src/main/java/com/shop/OperatorController.java\n".to_string()),
+    );
+    mock.on_fetch(move |_| Ok(imported()));
+    let mut plugin = Code2Api::default();
+
+    let blind = asked(&mock, "upload_apifox", json!({ "changed": true }), &mut plugin);
+    assert_eq!(blind["sent"], json!([]), "nothing was shown, so nothing went out: {blind}");
+    assert!(blind["hint"].as_str().unwrap_or_default().contains("list_endpoints"), "said: {blind}");
+    assert_eq!(sent(&mock), Vec::<String>::new());
+
+    let shown = asked(&mock, "list_endpoints", json!({ "changed": true }), &mut plugin);
+    let rows = shown["endpoints"].as_array().expect("the round's own rows: {shown}");
+    assert_eq!(rows.len(), 2, "the file git named holds two handlers: {shown}");
+    let answer = asked(&mock, "upload_apifox", json!({ "changed": true }), &mut plugin);
+    assert_eq!(answer["sent"].as_array().expect("what was shown is what goes: {answer}").len(), 2);
+    assert_eq!(sent(&mock).len(), 1);
+}
+
+/// A showing covers the batch as the answers stood when it was written out. Move one of them and the list
+/// a person read is a different batch, so the upload says so rather than sending the new one.
+#[test]
+fn an_answer_moved_after_the_showing_is_not_the_batch_that_was_shown() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    mock.set_vcs_reads(
+        vec![commit(1_700_000_000)],
+        "core/src/main/java/com/shop/OperatorController.java",
+        vec![],
+        Some("+++ b/core/src/main/java/com/shop/OperatorController.java\n".to_string()),
+    );
+    mock.on_fetch(move |_| Ok(imported()));
+    let mut plugin = Code2Api::default();
+
+    asked(&mock, "list_endpoints", json!({ "changed": true }), &mut plugin);
+    mock.add_file(PATH, &format!("{ANSWERED}branch = \"feature/reconcile\"\n"));
+
+    let moved = asked(&mock, "upload_apifox", json!({ "changed": true }), &mut plugin);
+    assert_eq!(moved["sent"], json!([]), "the file no longer says what the listing said: {moved}");
+    assert_eq!(sent(&mock), Vec::<String>::new());
+
+    asked(&mock, "list_endpoints", json!({ "changed": true }), &mut plugin);
+    let answer = asked(&mock, "upload_apifox", json!({ "changed": true }), &mut plugin);
+    assert_eq!(answer["sent"].as_array().expect("shown again, sent now: {answer}").len(), 2);
+}
+
+/// A batch the caller wrote out itself needs no showing: the paths are in the arguments, where whoever
+/// approves the call reads them.
+#[test]
+fn named_paths_are_their_own_showing() {
+    let mock = ready(&[("core/src/main/java/com/shop/OperatorController.java", CONTROLLER)]);
+    mock.on_fetch(move |_| Ok(imported()));
+
+    let answer = call(&mock, "upload_apifox", json!({ "paths": ["POST /basic/operator/pageList"] }));
+    assert_eq!(answer["sent"].as_array().expect("a named path needs no listing first: {answer}").len(), 1);
+    assert_eq!(sent(&mock).len(), 1);
 }

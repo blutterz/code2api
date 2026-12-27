@@ -59,12 +59,15 @@ use state::{Host, Report};
 
 /// The plugin: the two host surfaces, over one scan. It caches nothing — the host keeps the route
 /// list until a file the manifest names changes, so a copy here could only go stale. Only the tables'
-/// own view state (sort, selection, the last thing it said, the last upload's rows) is carried between
-/// renders.
+/// own view state (sort, selection, the last thing it said, the last upload's rows) and the batch the
+/// agent last showed a person are carried between calls.
 #[derive(Default)]
 pub struct Code2Api {
     targets: view::State,
     results: results::State,
+    /// What `list_endpoints` last handed out for a round the repository picked, spelled the way
+    /// `upload_apifox` compares it: see [`crate::apifox::fingerprint`].
+    preview: Option<String>,
 }
 
 impl Code2Api {
