@@ -18,11 +18,11 @@
         "maxLength": 512,
         "description": "一个源文件或目录，工程相对路径（绝对路径也认）；目录表示它下面的全部。"
       },
-      "description": "只列这些文件里的接口。和 upload_apifox 的 files 同一套读法，用来先看清要点名的文件里到底有什么。"
+      "description": "只列这些文件里的接口。和 upload_apifox 的 files 同一套读法，用来先看清要点名的文件里到底有什么；用同样的入参列出来的这一份，就是 upload_apifox 认的预览。"
     },
     "changed": {
       "type": "boolean",
-      "description": "true 就只列仓库说这一轮动过的那些：git 未提交的改动，加上上次提交之后写过时间的源文件。每行的由来在 why，圈不动的原因（工程不在 git 下、没有提交可对时间）在 circle.said。"
+      "description": "true 就只列仓库说这一轮动过的那些：git 未提交的改动，加上上次提交之后写过时间的源文件。每行的由来在 why，圈不动的原因（工程不在 git 下、没有提交可对时间）在 circle.said。列完之后再动 .openidea/code2api.toml 或这一批的路径，预览就作废，得重新列一次。"
     }
   },
   "additionalProperties": false

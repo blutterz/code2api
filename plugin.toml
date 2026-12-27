@@ -20,9 +20,9 @@ optional = ["secrets", "storage", "project.write", "vcs.read", "net:api.apifox.c
 
 [capabilities.reasons]
 secrets = "保存 Apifox 的访问令牌。插件读不到它：请求发出前由 IDE 填入。"
-storage = "读出旧版本记住的上传去处，搬进工程的 .openidea/code2api.toml；「清除全部重来」也清掉它。"
+storage = "记住这台机器上人工确认过的 Apifox 落点（服务地址与项目 ID），工程外的存储；读出旧版本记住的上传去处，搬进工程的 .openidea/code2api.toml；「清除全部重来」也清掉这两样。"
 "project.write" = "把上传时选好的去处写进工程的 .openidea/code2api.toml，下次不用重问，也可以自己改；导出时写你选定的 openapi.json。都写在这个工程里。"
-"vcs.read" = "读一次 Git 远端地址，只为认出「同一个仓库的另一个克隆」：新克隆首次上传沿用这台机器上次答过的去处，确认框里会写明。地址不出本机。"
+"vcs.read" = "读一次 Git 远端地址，只为认出「同一个仓库的另一个克隆」：新克隆首次上传沿用这台机器上次答过的去处，人工确认过的落点也跟着仓库走，确认框里会写明。地址不出本机。"
 "net:api.apifox.com" = "列出可选的 Apifox 项目，以及上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
 "net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
 
@@ -156,14 +156,14 @@ group = "code2api"
 # before a byte leaves it; see docs/agent-rules.md for the rule that reminds an agent to call these.
 [[contributes.mcpTools]]
 name = "list_endpoints"
-description = "列出当前工程源码里的 HTTP 接口（Spring 与 JAX-RS 都读），用来把契约变更清单里的路径抄成源码里的真实写法。入参 filter 是路径、类名或方法名里的一段（大小写不敏感）；不给就只回接口总数和 missing。files 点这一轮改过的文件或目录、changed 让仓库圈（git 未提交加上次提交后动过的），两者都只收窄列出的行，用来在传之前看清圈到的东西。答的是 JSON：endpoints[] 含 method、path、module、handler、file、line，带圈选时每行多一个 why 说它是谁圈进来的；target 是按 .openidea/code2api.toml 推算的落点而不是传过的凭据（行里写了别的 Apifox 项目就落去那个项目）；missing 列出还没有去处的模块；circle 是这一轮的凭据（条数、三路各自的文件数、said 说仓库答不上来的地方）。不联网，不要令牌。"
+description = "列出当前工程源码里的 HTTP 接口（Spring 与 JAX-RS 都读），用来把契约变更清单里的路径抄成源码里的真实写法。入参 filter 是路径、类名或方法名里的一段（大小写不敏感）；不给就只回接口总数和 missing。files 点这一轮改过的文件或目录、changed 让仓库圈（git 未提交加上次提交后动过的），两者都只收窄列出的行，用来在传之前看清圈到的东西。答的是 JSON：endpoints[] 含 method、path、module、handler、file、line，带圈选时每行多一个 why 说它是谁圈进来的；target 是按 .openidea/code2api.toml 推算的落点而不是传过的凭据（行里写了别的 Apifox 项目就落去那个项目），target.confirmed 说这台机器有没有人工确认过那个项目；missing 列出还没有去处的模块；circle 是这一轮的凭据（条数、三路各自的文件数、said 说仓库答不上来的地方）。用 files 或 changed 列出来的这一份就是 upload_apifox 要的预览，同入参才认。不联网，不要令牌。"
 inputSchema = "mcp/list-endpoints.schema.json"
 readOnly = true
 destructive = false
 
 [[contributes.mcpTools]]
 name = "upload_apifox"
-description = "把这一轮动过的接口的 OpenAPI 文档上传到 Apifox。说清是哪几条有三样，给一样就够：paths 照 \"METHOD /path\" 点名（先用 list_endpoints 抄准，任一条对不上源码就整批不发，回 unmatched 和相近写法）；files 点这一轮改过的文件或目录，接口由插件从源码里读出来，你不用记方法名；changed 让仓库圈（git 未提交的改动加上次提交之后动过的源文件），新建还没 git add 的文件只有这两路认得。files 与 changed 同给是并集，与 paths 同给则只发两边都认的那些；按仓库圈超过 60 条不发，那是攒着的活儿不是一轮，回包让你点名。去处只认 .openidea/code2api.toml 与设置页里已经答过的（按模块分行，某一行绑了别的项目就发去那个项目），缺答案会整批停在 missing，绝不替你编 Apifox 项目 ID 或目录名。答的是 JSON：sent（带圈选时每行有 why）、circle（圈到的条数、三路各自的文件数、said 说仓库答不上来的地方）、silent 与 unknown（点了名却没有接口、或工程里没有的文件）、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。用 changed 或 files 圈这一批时，先调一次同入参的 list_endpoints 把圈到的行贴给我再传：这道确认复述的是本段说明，看不见具体路径。"
+description = "把这一轮动过的接口的 OpenAPI 文档上传到 Apifox。说清是哪几条有三样，给一样就够：paths 照 \"METHOD /path\" 点名（先用 list_endpoints 抄准，任一条对不上源码就整批不发，回 unmatched 和相近写法）；files 点这一轮改过的文件或目录，接口由插件从源码里读出来，你不用记方法名；changed 让仓库圈（git 未提交的改动加上次提交之后动过的源文件），新建还没 git add 的文件只有这两路认得。files 与 changed 同给是并集，与 paths 同给则只发两边都认的那些；按仓库圈超过 60 条不发，那是攒着的活儿不是一轮，回包让你点名。去处只认 .openidea/code2api.toml 与设置页里已经答过的（按模块分行，某一行绑了别的项目就发去那个项目），缺答案会整批停在 missing，绝不替你编 Apifox 项目 ID 或目录名；落点还必须是这台机器上人工确认过的项目，工程文件里新写一个 ID 不等于你同意过，没确认过就整批不发并说去哪儿确认。答的是 JSON：sent（带圈选时每行有 why）、circle（圈到的条数、三路各自的文件数、said 说仓库答不上来的地方）、silent 与 unknown（点了名却没有接口、或工程里没有的文件）、batches（每批的计数与 Apifox 回说的错）、totals。会写远端，但任何设置都不会删除 Apifox 里的东西。用 changed 或 files 圈这一批时必须先调一次同入参的 list_endpoints：这道确认复述的是本段说明，看不见具体路径，所以没摊出来的批次一条都不发（回包让你去预览）。"
 inputSchema = "mcp/upload-apifox.schema.json"
 readOnly = false
 destructive = true
