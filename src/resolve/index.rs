@@ -45,12 +45,16 @@ pub struct Index {
 impl Index {
     /// Sources read between two words to the caller: often enough that a call which began a task
     /// keeps its budget, rare enough that the status bar does not flicker.
-    const WATCH: usize = 120;
+    pub const WATCH: usize = 120;
+    /// Bytes read between two words, whichever limit comes first. A parse costs roughly what the
+    /// source in front of it weighs, so a folder of a few huge files needs the same keep-alive as a
+    /// thousand small ones — and would never reach a count on its own.
+    pub const WATCH_BYTES: usize = 1024 * 1024;
 
     /// Parses the listed source paths; every other path is ignored rather than an error. Build
     /// output is skipped, so a caller may hand the whole tree.
     pub fn scan(src: &dyn Sources, paths: &[String]) -> Self {
-        Self::watched(src, paths, &mut |_| {})
+        Self::watched(src, paths, &mut |_, _| {})
     }
 
     /// Parses every source the project offers.
@@ -59,13 +63,14 @@ impl Index {
         Self::scan(src, &paths)
     }
 
-    /// As [`Index::scan`], telling the caller how far it got after every [`Index::WATCH`] sources.
-    /// Reading a project of a few thousand files costs more CPU than one bare host call is budgeted
-    /// for, and the host hands out the rest only to a call that keeps saying it is alive: this is
-    /// where a scan learns it might need that, without the parser layers knowing what a host is.
-    pub fn watched(src: &dyn Sources, paths: &[String], progress: &mut dyn FnMut(usize)) -> Self {
+    /// As [`Index::scan`], telling the caller how far it got after every [`Index::WATCH`] sources or
+    /// [`Index::WATCH_BYTES`] bytes. Reading a project of a few thousand files costs more CPU than one
+    /// bare host call is budgeted for, and the host hands out the rest only to a call that keeps
+    /// saying it is alive: this is where a scan learns it might need that, without the parser layers
+    /// knowing what a host is.
+    pub fn watched(src: &dyn Sources, paths: &[String], progress: &mut dyn FnMut(usize, usize)) -> Self {
         let mut me = Index::default();
-        let mut read = 0usize;
+        let (mut read, mut bytes, mut said, mut spoken) = (0usize, 0usize, 0usize, 0usize);
         for path in paths {
             if super::is_build_output(path) {
                 continue;
@@ -83,16 +88,20 @@ impl Index {
             let model = parse(path, &text, kotlin);
             me.insert(model);
             read += 1;
-            if read.is_multiple_of(Self::WATCH) {
-                progress(read);
+            bytes += text.len();
+            if read - said >= Self::WATCH || bytes - spoken >= Self::WATCH_BYTES {
+                (said, spoken) = (read, bytes);
+                progress(read, bytes);
             }
         }
-        progress(read);
+        if said != read {
+            progress(read, bytes);
+        }
         me
     }
 
     /// As [`Index::scan_all`], reporting as it reads.
-    pub fn scan_all_watched(src: &dyn Sources, progress: &mut dyn FnMut(usize)) -> Self {
+    pub fn scan_all_watched(src: &dyn Sources, progress: &mut dyn FnMut(usize, usize)) -> Self {
         let paths = src.paths();
         Self::watched(src, &paths, progress)
     }
@@ -261,17 +270,42 @@ mod tests {
             src.add(&format!("core/src/main/java/com/acme/C{at}.java"), "package com.acme;\nclass C {}");
         }
         let mut seen = Vec::new();
-        let index = Index::scan_all_watched(&src, &mut |read| seen.push(read));
+        let index = Index::scan_all_watched(&src, &mut |files, bytes| seen.push((files, bytes)));
         assert_eq!(index.len(), 300);
-        assert_eq!(seen, vec![120, 240, 300], "one word per chunk, then where it landed");
+        assert_eq!(seen.iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![120, 240, 300], "one word per chunk");
+    }
+
+    #[test]
+    fn a_few_huge_files_are_a_wide_project_too() {
+        let mut src = MemorySources::new();
+        for at in 0..4 {
+            src.add(&format!("core/src/main/java/com/acme/Big{at}.java"), &big_file(at));
+        }
+        let mut seen = Vec::new();
+        let index = Index::scan_all_watched(&src, &mut |files, bytes| seen.push((files, bytes)));
+        assert_eq!(index.len(), 4, "all of them parsed");
+        assert_eq!(seen, vec![(3, 1_080_096), (4, 1_440_128)], "the byte limit speaks long before 120 files do");
+    }
+
+    /// A source of 360_032 bytes: 20_000 field lines of exactly 18 bytes, a package line, the braces.
+    /// Four of them are a megabyte and a half, which is the work a wide project costs.
+    fn big_file(seed: usize) -> String {
+        let mut out = format!("package com.acme;\nclass Big{seed} {{\n");
+        for at in 0..20_000 {
+            out.push_str(&format!("    long f{at:06};\n"));
+        }
+        out.push('}');
+        out
     }
 
     #[test]
     fn a_scan_that_reports_reads_what_a_silent_one_reads() {
         let mut seen = Vec::new();
-        let watched = Index::scan_all_watched(&tree(), &mut |read| seen.push(read));
+        let watched = Index::scan_all_watched(&tree(), &mut |files, bytes| seen.push((files, bytes)));
         let plain = Index::scan_all(&tree());
         assert_eq!(watched.len(), plain.len(), "the report changes nothing about what is parsed");
-        assert_eq!(seen, vec![2], "a small project only ever says where it ended");
+        assert_eq!(seen.len(), 1, "a small project is told about once, at the end");
+        assert_eq!(seen[0].0, 2);
+        assert!(seen[0].1 > 0, "and it says how much it read");
     }
 }

@@ -8,10 +8,10 @@
 use crate::config::Prefs;
 use crate::lang::issue::Issue;
 use crate::openapi::{self, Built};
-use crate::resolve::{Classes, Config, Index, Sources, is_build_output};
+use crate::resolve::{Classes, Config, Index, Sources, is_build_output, source_lang};
 use crate::route::{Route, scan};
 use openidea_plugin::endpoints::Endpoint;
-use openidea_plugin::{Error, Invocation, Location, Position, Project, Range, Task, host};
+use openidea_plugin::{Error, Invocation, Location, Position, Project, Range, host};
 use std::collections::BTreeSet;
 
 /// Source files read per project. Past this a scan keeps the files it listed and says so, rather
@@ -23,9 +23,8 @@ const SETTINGS_LIMIT: u32 = 500;
 /// The host's limits for one endpoint. Longer than these, the route is left out of the panel.
 const MAX_PATH: usize = 8192;
 
-/// Sources read before a scan starts reporting. Below this a project finishes inside the budget one
-/// bare call is handed, and a task that comes and goes within a refresh is noise in the status bar.
-const TASK_AFTER: usize = 400;
+/// The line a wide read puts in the status bar while it works.
+const SCAN_TASK: &str = "code2api: 读取这个工程的接口";
 
 /// What a scan found: the routes, the sources they were read from, and the files that cost a
 /// complaint on the way. The index and the config stay so an upload can read the field models the
@@ -186,16 +185,19 @@ impl Host {
     /// Parses the project and answers what HTTP it serves.
     ///
     /// A project of a couple thousand sources costs more CPU than one bare host call is given, and
-    /// the host widens a call's share only while that call reports a task, so a read past
-    /// [`TASK_AFTER`] says how far it got instead of being stopped in the middle of a project.
+    /// the host widens a call's share only from the moment that call reports a task — so a list this
+    /// wide says so before reading its first file rather than after the four-hundredth, which on a
+    /// slow machine is the difference between a panel and a timeout. A narrow list of huge files
+    /// reaches the same promise on its first chunk. Under one chunk either way, the call was ending
+    /// inside its budget, and a task that flickers within a refresh is noise.
     pub fn report(&self) -> Report {
-        let mut task: Option<Task> = None;
-        let mut index = Index::scan_all_watched(self, &mut |read| {
-            if read < TASK_AFTER {
+        let mut task = (self.sources() >= Index::WATCH).then(|| host::begin_task(SCAN_TASK, false));
+        let mut index = Index::scan_all_watched(self, &mut |files, bytes| {
+            if task.is_none() && bytes < Index::WATCH_BYTES {
                 return;
             }
-            let task = task.get_or_insert_with(|| host::begin_task("code2api: 读取这个工程的接口", false));
-            task.report(read as u32, None, Some(&format!("已读 {read} 个源文件")));
+            let task = task.get_or_insert_with(|| host::begin_task(SCAN_TASK, false));
+            task.report(files as u32, None, Some(&format!("已读 {files} 个源文件")));
         });
         drop(task);
         let mut cfg = Config::load_with(self, &prefs());
@@ -204,6 +206,11 @@ impl Host {
         let mut issues = std::mem::take(&mut index.issues);
         issues.extend(std::mem::take(&mut cfg.issues));
         Report { routes, issues, files, index, cfg }
+    }
+
+    /// How many of the listed files a scan parses, known before reading any of them.
+    fn sources(&self) -> usize {
+        self.files.iter().filter(|(relative, _)| source_lang(relative).is_some()).count()
     }
 
     /// The scan as the IDE lists it: one row per route, at the handler that declares it. The host

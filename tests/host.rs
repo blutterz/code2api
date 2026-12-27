@@ -126,6 +126,34 @@ fn a_project_without_containers_lists_nothing() {
     assert_eq!(rows, Vec::new());
 }
 
+/// The reason a big project's panel stayed empty: the host funds a long call only once that call has
+/// said it is long, and a read that waits until it is tired says it too late. So the promise is made
+/// before the first file, from the list the host already handed over.
+#[test]
+fn a_wide_read_promises_a_task_before_it_reads() {
+    let mock = MockHost::install();
+    for at in 0..code2api::resolve::Index::WATCH {
+        mock.add_file(&format!("core/src/main/java/com/shop/C{at:03}.java"), CONTROLLER);
+    }
+    let rows = Code2Api::default().endpoints(&mock.invocation()).unwrap();
+    assert_eq!(rows.len(), code2api::resolve::Index::WATCH, "every controller still answered");
+    let tasks = mock.tasks();
+    assert_eq!(tasks.len(), 1, "one task per read");
+    assert_eq!(tasks[0].title, "code2api: 读取这个工程的接口");
+    let last = tasks[0].reports.last().expect("progress reported");
+    assert_eq!(last.0, code2api::resolve::Index::WATCH as u32, "and it says how far the read got");
+}
+
+/// A project that fits one bare call does not announce itself: a task row that lives for 300 ms, on
+/// every refresh, is noise where the scan was never going to need the host's help.
+#[test]
+fn a_read_that_fits_its_budget_says_nothing_about_a_task() {
+    let mock = MockHost::install();
+    mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
+    assert_eq!(Code2Api::default().endpoints(&mock.invocation()).unwrap().len(), 1);
+    assert!(mock.tasks().is_empty(), "a small project is a call, not a task");
+}
+
 #[test]
 fn an_unsaved_edit_shows_on_the_panel_as_the_host_reads_open_editors_first() {
     let mock = MockHost::install();
