@@ -190,14 +190,18 @@ impl Host {
     /// slow machine is the difference between a panel and a timeout. A narrow list of huge files
     /// reaches the same promise on its first chunk. Under one chunk either way, the call was ending
     /// inside its budget, and a task that flickers within a refresh is noise.
+    ///
+    /// The count travels as the task's total, so the bar fills and the row closes: a read that only
+    /// ever says how much it has done looks, from the status bar, exactly like a read that is stuck.
     pub fn report(&self) -> Report {
-        let mut task = (self.sources() >= Index::WATCH).then(|| host::begin_task(SCAN_TASK, false));
+        let total = self.sources() as u32;
+        let mut task = (total as usize >= Index::WATCH).then(|| host::begin_task(SCAN_TASK, false));
         let mut index = Index::scan_all_watched(self, &mut |files, bytes| {
             if task.is_none() && bytes < Index::WATCH_BYTES {
                 return;
             }
             let task = task.get_or_insert_with(|| host::begin_task(SCAN_TASK, false));
-            task.report(files as u32, None, Some(&format!("已读 {files} 个源文件")));
+            task.report(files as u32, Some(total), Some(&format!("已读 {files} 个源文件")));
         });
         drop(task);
         let mut cfg = Config::load_with(self, &prefs());

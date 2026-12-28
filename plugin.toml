@@ -227,11 +227,13 @@ menu = "tools"
 command = "mapping"
 
 # The files a rescan should notice: handlers, and the config and rules files their paths read from.
+# Sources are matched under a `src` folder on purpose: the scan reads every source it is listed, but a
+# build rewrites a thousand generated ones outside `src` per run, and each write would re-read the project.
 [[contributes.endpoints]]
 files = [
-  "**/*.java",
-  "**/*.kt",
-  "**/*.kts",
+  "**/src/**/*.java",
+  "**/src/**/*.kt",
+  "**/src/**/*.kts",
   "**/application*.yml",
   "**/application*.yaml",
   "**/application*.properties",

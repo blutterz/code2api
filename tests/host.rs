@@ -142,6 +142,10 @@ fn a_wide_read_promises_a_task_before_it_reads() {
     assert_eq!(tasks[0].title, "code2api: 读取这个工程的接口");
     let last = tasks[0].reports.last().expect("progress reported");
     assert_eq!(last.0, code2api::resolve::Index::WATCH as u32, "and it says how far the read got");
+    // A bar with no total never looks finished, which from the status bar is indistinguishable from a
+    // read that stopped. The row also has to close: the host keeps it open until the handle is dropped.
+    assert_eq!(last.1, Some(code2api::resolve::Index::WATCH as u32), "the bar knows how far it has to go");
+    assert!(tasks[0].ended, "the row is closed when the read is over");
 }
 
 /// A project that fits one bare call does not announce itself: a task row that lives for 300 ms, on
