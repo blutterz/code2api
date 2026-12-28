@@ -227,13 +227,15 @@ menu = "tools"
 command = "mapping"
 
 # The files a rescan should notice: handlers, and the config and rules files their paths read from.
-# Sources are matched under a `src` folder on purpose: the scan reads every source it is listed, but a
-# build rewrites a thousand generated ones outside `src` per run, and each write would re-read the project.
+# Sources are matched under `src/main` on purpose, twice over. A build rewrites a thousand generated
+# ones outside `src` per run, and each write would re-read the project; test sources are written on
+# every run-unit-tests and save no route this panel lists. A controller kept elsewhere is still found,
+# on the next rescan rather than the moment it is saved.
 [[contributes.endpoints]]
 files = [
-  "**/src/**/*.java",
-  "**/src/**/*.kt",
-  "**/src/**/*.kts",
+  "**/src/main/**/*.java",
+  "**/src/main/**/*.kt",
+  "**/src/main/**/*.kts",
   "**/application*.yml",
   "**/application*.yaml",
   "**/application*.properties",
