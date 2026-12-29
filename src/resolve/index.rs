@@ -50,6 +50,9 @@ impl Index {
     /// source in front of it weighs, so a folder of a few huge files needs the same keep-alive as a
     /// thousand small ones — and would never reach a count on its own.
     pub const WATCH_BYTES: usize = 1024 * 1024;
+    /// Paths handed to one `Sources::read_many`. A host takes at most 512 at a time; the smaller
+    /// number leaves room for the same call's 16 MiB of text on a project of unusually fat files.
+    pub const READ_BATCH: usize = 256;
 
     /// Parses the listed source paths; every other path is ignored rather than an error. Build
     /// output is skipped, so a caller may hand the whole tree.
@@ -71,27 +74,27 @@ impl Index {
     pub fn watched(src: &dyn Sources, paths: &[String], progress: &mut dyn FnMut(usize, usize)) -> Self {
         let mut me = Index::default();
         let (mut read, mut bytes, mut said, mut spoken) = (0usize, 0usize, 0usize, 0usize);
-        for path in paths {
-            if super::is_build_output(path) {
-                continue;
-            }
-            let Some(kotlin) = source_lang(path) else {
-                continue;
-            };
-            let Some(text) = src.read(path) else {
-                continue;
-            };
-            if text.len() > MAX_BYTES {
-                me.issues.push(Issue::new(0, 0, "index.size", format!("{path}: skipped, {} bytes", text.len())));
-                continue;
-            }
-            let model = parse(path, &text, kotlin);
-            me.insert(model);
-            read += 1;
-            bytes += text.len();
-            if read - said >= Self::WATCH || bytes - spoken >= Self::WATCH_BYTES {
-                (said, spoken) = (read, bytes);
-                progress(read, bytes);
+        let wanted: Vec<&str> = paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !super::is_build_output(p) && source_lang(p).is_some())
+            .collect();
+        for batch in wanted.chunks(Self::READ_BATCH) {
+            for (path, text) in batch.iter().zip(src.read_many(batch)) {
+                let Some(text) = text else { continue };
+                let Some(kotlin) = source_lang(path) else { continue };
+                if text.len() > MAX_BYTES {
+                    me.issues.push(Issue::new(0, 0, "index.size", format!("{path}: skipped, {} bytes", text.len())));
+                    continue;
+                }
+                let model = parse(path, &text, kotlin);
+                me.insert(model);
+                read += 1;
+                bytes += text.len();
+                if read - said >= Self::WATCH || bytes - spoken >= Self::WATCH_BYTES {
+                    (said, spoken) = (read, bytes);
+                    progress(read, bytes);
+                }
             }
         }
         if said != read {

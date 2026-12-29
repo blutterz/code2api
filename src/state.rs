@@ -259,6 +259,29 @@ impl Sources for Host {
         let absolute = self.absolute(path);
         self.project.read_file(&absolute).ok()
     }
+
+    /// The scan's reads, asked a chunk at a time: one round trip per 256 files rather than one per
+    /// file.
+    fn read_many(&self, paths: &[&str]) -> Vec<Option<String>> {
+        let absolute: Vec<String> = paths.iter().map(|path| self.absolute(path)).collect();
+        read_within(self, &absolute.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+}
+
+/// `Project::read_files` for one chunk. The host takes at most 512 paths and 16 MiB of text per
+/// call and says so with `Invalid`, which a file count cannot predict, so a chunk that comes back
+/// too heavy is asked again in halves. Any other refusal reads the older way, one call per file.
+fn read_within(host: &Host, paths: &[&str]) -> Vec<Option<String>> {
+    match host.project.read_files(paths) {
+        Ok(texts) => texts,
+        Err(Error::Invalid(_)) if paths.len() > 1 => {
+            let (head, tail) = paths.split_at(paths.len() / 2);
+            let mut texts = read_within(host, head);
+            texts.extend(read_within(host, tail));
+            texts
+        }
+        Err(_) => paths.iter().map(|path| host.project.read_file(path).ok()).collect(),
+    }
 }
 
 /// What the recognition settings page says, read fresh every scan: the plugin caches nothing, so

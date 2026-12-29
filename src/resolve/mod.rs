@@ -25,6 +25,12 @@ pub trait Sources {
     fn paths(&self) -> Vec<String>;
     /// File text, `None` when the file is gone or unreadable.
     fn read(&self, path: &str) -> Option<String>;
+    /// Text for a batch of paths, in the order asked, one `None` for each that cannot be read.
+    /// A host that can read many files in one call overrides this: a scan is thousands of reads, and
+    /// the round trips cost more than the parsing does. The default is the loop it saves.
+    fn read_many(&self, paths: &[&str]) -> Vec<Option<String>> {
+        paths.iter().map(|path| self.read(path)).collect()
+    }
 }
 
 /// A project held in memory: the fixtures under `samples/`, and every test in this crate.

@@ -148,6 +148,32 @@ fn a_wide_read_promises_a_task_before_it_reads() {
     assert!(tasks[0].ended, "the row is closed when the read is over");
 }
 
+/// A scan crosses [`Index::READ_BATCH`] in more than one host read and still answers every file.
+#[test]
+fn a_scan_reads_more_files_than_one_batch_and_answers_all_of_them() {
+    let mock = MockHost::install();
+    let count = code2api::resolve::Index::READ_BATCH + 2;
+    for at in 0..count {
+        mock.add_file(
+            &format!("core/src/main/java/com/shop/C{at:03}.java"),
+            &format!(
+                "package com.shop;\n\
+                 import org.springframework.web.bind.annotation.*;\n\
+                 @RestController\n\
+                 public class C{at:03} {{\n\
+                     @GetMapping(\"/c{at}\") public String get() {{ return null; }}\n\
+                 }}\n"
+            ),
+        );
+    }
+    let rows = Code2Api::default().endpoints(&mock.invocation()).unwrap();
+    assert_eq!(rows.len(), count, "every controller in every batch reached the panel");
+    let tasks = mock.tasks();
+    assert_eq!(tasks.len(), 1, "one task per read");
+    let last = tasks[0].reports.last().expect("progress reported");
+    assert_eq!(last.1, Some(count as u32), "the bar spans every batch");
+}
+
 /// A project that fits one bare call does not announce itself: a task row that lives for 300 ms, on
 /// every refresh, is noise where the scan was never going to need the host's help.
 #[test]
