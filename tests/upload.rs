@@ -4,7 +4,7 @@
 //! the secret.
 
 use code2api::apifox::{
-    Outcome, bind_token, check, choose_project, edit_row, flat, forget_answers, named, open_mapping,
+    Outcome, check, choose_project, edit_row, flat, forget_answers, named, open_mapping, save_token,
     server_secret_name, upload,
 };
 use code2api::mapping::{Cell, Mapping, PATH};
@@ -23,6 +23,11 @@ const SCOPE: &str = "/home/dev/shop";
 fn token_for(mock: &MockHost, url: &str, token: &str) {
     let name = server_secret_name(url).expect("the test URL is a server address");
     mock.set_secret(&name, token);
+}
+
+/// What the host ended up putting in the `Authorization` header, so a test can say which token left.
+fn auth_of(request: &HttpRequest) -> String {
+    request.headers.iter().find(|(name, _)| name == "Authorization").map(|(_, value)| value.clone()).unwrap_or_default()
 }
 
 /// A mock with `scope` open and the plugin's capabilities granted: the answer file is read and
@@ -1603,7 +1608,7 @@ fn a_refused_permission_opens_the_page_where_it_is_granted() {
 fn without_a_token_the_upload_says_where_to_put_it() {
     let mock = MockHost::install().with_capabilities(GRANTED);
     let error = send(&routes(), "shop").unwrap_err();
-    assert!(format!("{error}").contains("apifox_token"), "said: {error}");
+    assert!(format!("{error}").contains("apifox_servers"), "said: {error}");
     assert_eq!(mock.opened_permissions(), 1, "the page it names is the one that opens");
     assert_eq!(mock.fetches(), 0);
     assert_eq!(mock.requests().len(), 0);
@@ -1722,7 +1727,7 @@ fn a_refusal_that_lists_the_fields_it_rejected_says_both() {
 #[test]
 fn checking_without_a_token_opens_the_page_holding_the_field() {
     let mock = MockHost::install().with_capabilities(GRANTED);
-    assert!(format!("{}", check(SCOPE).unwrap_err()).contains("apifox_token"));
+    assert!(format!("{}", check(SCOPE).unwrap_err()).contains("apifox_servers"));
     assert_eq!(mock.opened_permissions(), 1);
     assert_eq!(mock.fetches(), 0, "and no request went out without it");
 }
@@ -1943,10 +1948,11 @@ fn server_spellings_normalize_to_one_credential_name() {
     assert!(server_secret_name("https://api.apifox.com?x=1").is_none());
 }
 
-/// An old shared token saved before servers were separated must not be sent anywhere until the user
-/// explicitly binds it. Every entry that could send a request stays silent before that binding.
+/// The shared `apifox_token` field is no longer declared and no request names it: whatever 0.7 left
+/// there, or a value the user replaces by hand, reaches no server. Every entry that could send stays
+/// silent and says the current server has no token of its own.
 #[test]
-fn an_unbound_legacy_token_blocks_checking_listing_and_uploading() {
+fn a_shared_field_value_is_never_sent_to_any_server() {
     for action in ["check", "project", "upload"] {
         let mock = MockHost::install().with_capabilities(GRANTED);
         mock.set_project_root(Some(SCOPE));
@@ -1957,54 +1963,46 @@ fn an_unbound_legacy_token_blocks_checking_listing_and_uploading() {
             "project" => format!("{}", choose_project(SCOPE).unwrap_err()),
             _ => format!("{}", send(&routes(), "shop").unwrap_err()),
         };
-        assert!(error.contains("还没有绑定"), "{action}: {error}");
-        assert!(mock.requests().is_empty(), "{action}: no request carried the unbound token");
+        assert!(error.contains("还没有拿到 Apifox 访问令牌"), "{action}: {error}");
+        assert!(mock.requests().is_empty(), "{action}: no request carried the shared token");
     }
 }
 
+/// The regression the review asked for. A token saved for the private deployment A stays A's own: the
+/// shared field is replaced with the SaaS token B while the settings point at SaaS, and coming back to
+/// A must send A's token only — never the B that now sits in the field A used to be bound to. A server
+/// with no entry of its own is stopped before the first request.
 #[test]
-fn explicitly_binding_the_legacy_token_limits_it_to_that_server() {
+fn a_replaced_shared_field_does_not_follow_a_server_it_once_belonged_to() {
     let private = "https://apifox.corp.example";
     let caps = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
     let mock = MockHost::install().with_capabilities(caps);
     mock.set_project_root(Some(SCOPE));
     mock.set_setting("server", "\"private\"");
     mock.set_setting("baseUrl", &format!("\"{private}/\""));
-    mock.set_secret("apifox_token", TOKEN);
-    mock.answer_next_prompt(Some(&["ok"]));
+    token_for(&mock, private, "private-token");
+    mock.set_secret("apifox_token", "saas-token-b");
     mock.on_fetch(move |request| {
         if request.url.starts_with(private) {
-            Ok(HttpResponse {
-                status: 200,
-                headers: vec![],
-                body: r#"{"data":{"id":7,"name":"狐哥"}}"#.as_bytes().to_vec(),
-            })
+            Ok(HttpResponse { status: 200, headers: vec![], body: r#"{"data":{"id":7}}"#.as_bytes().to_vec() })
         } else {
             Ok(HttpResponse { status: 401, headers: vec![], body: b"Unauthorized Error".to_vec() })
         }
     });
 
-    let said = bind_token().unwrap();
-    assert!(said.contains("绑定到 https://apifox.corp.example"), "said: {said}");
     check(SCOPE).unwrap();
+    assert_eq!(mock.requests().len(), 1, "one read, against the private server");
     let sent = mock.requests().remove(0);
     assert_eq!(sent.url, format!("{private}/api/v1/current-user"));
-    assert!(
-        sent.headers.iter().any(|(name, value)| name == "Authorization" && value == &format!("Bearer {TOKEN}")),
-        "the bound address gets the old token: {:?}",
-        sent.headers
-    );
+    assert_eq!(auth_of(&sent), "Bearer private-token", "A's own entry is the credential: {:?}", sent.headers);
 
-    // Switching to SaaS leaves the old token bound to the private address: even a server that answers
-    // 401 must not be handed that token.
     mock.set_setting("server", "\"saas\"");
-    let before = mock.requests().len();
     let error = format!("{}", check(SCOPE).unwrap_err());
-    assert!(error.contains("已绑定到 https://apifox.corp.example"), "said: {error}");
-    assert_eq!(mock.requests().len(), before, "no request went to SaaS");
+    assert!(error.contains("还没有拿到 Apifox 访问令牌"), "said: {error}");
+    assert_eq!(mock.requests().len(), 1, "the shared field was not handed to SaaS either");
     let error = format!("{}", send(&routes(), "shop").unwrap_err());
-    assert!(error.contains("已绑定到 https://apifox.corp.example"), "said: {error}");
-    assert_eq!(mock.requests().len(), before);
+    assert!(error.contains("还没有拿到 Apifox 访问令牌"), "said: {error}");
+    assert_eq!(mock.requests().len(), 1);
 }
 
 #[test]
@@ -2082,32 +2080,25 @@ fn each_server_keeps_its_own_token_when_switching_back_and_forth() {
         Ok(HttpResponse { status: 200, headers: vec![], body: r#"{"data":{"id":7}}"#.as_bytes().to_vec() })
     });
 
-    let auth = |request: &HttpRequest| {
-        request
-            .headers
-            .iter()
-            .find(|(name, _)| name == "Authorization")
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default()
-    };
-
     check(SCOPE).unwrap();
-    assert_eq!(auth(mock.requests().last().unwrap()), "Bearer saas-token");
+    assert_eq!(auth_of(mock.requests().last().unwrap()), "Bearer saas-token");
 
     mock.set_setting("server", "\"private\"");
     mock.set_setting("baseUrl", &format!("\"{private}/\""));
     check(SCOPE).unwrap();
     let sent = mock.requests().last().unwrap().clone();
     assert_eq!(sent.url, format!("{private}/api/v1/current-user"));
-    assert_eq!(auth(&sent), "Bearer private-token");
+    assert_eq!(auth_of(&sent), "Bearer private-token");
 
     mock.set_setting("server", "\"saas\"");
     check(SCOPE).unwrap();
     let sent = mock.requests().last().unwrap().clone();
     assert_eq!(sent.url, format!("{SAAS}/api/v1/current-user"));
-    assert_eq!(auth(&sent), "Bearer saas-token");
+    assert_eq!(auth_of(&sent), "Bearer saas-token");
 }
 
+/// What an upgrade from the shared field looks like: the token is typed in again, and it lands in the
+/// current server's own entry of the group rather than in any shared name.
 #[test]
 fn saving_a_new_servers_token_uses_a_separate_secret_entry() {
     let private = "https://apifox.corp.example";
@@ -2124,7 +2115,7 @@ fn saving_a_new_servers_token_uses_a_separate_secret_entry() {
         Ok(HttpResponse { status: 200, headers: vec![], body: r#"{"data":{"id":7}}"#.as_bytes().to_vec() })
     });
 
-    let said = bind_token().unwrap();
+    let said = save_token().unwrap();
     assert!(said.contains("已为 https://apifox.corp.example 保存"), "said: {said}");
     check(SCOPE).unwrap();
     let sent = mock.requests().remove(0);

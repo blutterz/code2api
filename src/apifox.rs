@@ -2,8 +2,8 @@
 //!
 //! The token never passes through here. The request carries a literal `{{secret:…}}` placeholder
 //! and the host substitutes it on the way out, so no path in this plugin can print or store it. Each
-//! normalized Apifox server has its own placeholder name; the old shared `apifox_token` is only
-//! usable after the user explicitly binds it to one server address.
+//! normalized Apifox server owns one placeholder name, and that name is the only one any request
+//! asks the host to fill — there is no shared token field to fall back to.
 
 use crate::mapping::{self, Cell, Mapping, Row};
 use crate::openapi::Built;
@@ -21,13 +21,10 @@ const SAAS: &str = "https://api.apifox.com";
 /// The open API version every request declares. Apifox answers `422 Invalid Parameter` for a value
 /// it does not serve, and the version it documents as supported is this one.
 const API_VERSION: &str = "2024-03-28";
-/// The legacy shared secret the user enters under Settings › Plugins. It is addressed as a server
-/// credential only after [`LEGACY_OWNER_KEY`] records which normalized server it belongs to.
-const TOKEN: &str = "apifox_token";
-/// The secret group holding one token per normalized server address (API 1.26).
+/// The secret group holding one token per normalized server address (API 1.26). It is the only place
+/// a token is read from: the shared `apifox_token` field 0.7 and earlier declared is gone, so a value
+/// stored under that name reaches no server.
 const TOKEN_GROUP: &str = "apifox_servers";
-/// Storage key naming the one normalized server the legacy [`TOKEN`] is bound to.
-const LEGACY_OWNER_KEY: &str = "apifox-token-server";
 /// How long the import may take before the request gives up: a large document is parsed server-side.
 const TIMEOUT: u32 = 55_000;
 /// How long a token check may take. It answers two small reads, so it should never be the slow part.
@@ -272,9 +269,8 @@ pub fn owed(scope: &str, routes: &[Route]) -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    let credential = credential_for(&settings.base);
-    if !credential.ready() {
-        out.push(credential_message(&settings.base, &credential));
+    if let Some(why) = missing_credential(&settings.base) {
+        out.push(why);
     }
     let map = settings.map.borrow();
     if !map.project.filled() {
@@ -510,31 +506,6 @@ fn told(batches: &[Batch], which: fn(&Batch) -> &Vec<String>, why: &str) -> usiz
     said.len()
 }
 
-/// Which credential a normalized server address resolves to. The old shared token is never sent
-/// merely because it exists: it only counts for the one address the user explicitly bound it to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Credential {
-    PerServer(String),
-    Legacy,
-    LegacyUnbound,
-    LegacyBoundElsewhere(String),
-    Missing,
-}
-
-impl Credential {
-    fn secret(&self) -> Option<&str> {
-        match self {
-            Self::PerServer(name) => Some(name),
-            Self::Legacy => Some(TOKEN),
-            _ => None,
-        }
-    }
-
-    fn ready(&self) -> bool {
-        self.secret().is_some()
-    }
-}
-
 /// The secret name for one normalized server address. The entry is a stable readable slug plus a
 /// 64-bit hash, because a secret group entry must be a short lower-case item id.
 fn credential_secret(base: &str) -> String {
@@ -570,64 +541,32 @@ pub fn server_secret_name(url: &str) -> Option<String> {
     server_of(url).map(|base| credential_secret(&base))
 }
 
-fn token_owner() -> Option<String> {
-    remembered(LEGACY_OWNER_KEY).and_then(|owner| server_of(&owner))
+/// What to say when a normalized server address has no token of its own, or `None` when it has one.
+/// This address's own entry is the only credential that counts: nothing is read from another server's
+/// entry, and the shared `apifox_token` field 0.7 and earlier declared is not looked at any more, so
+/// replacing a leftover value there cannot put a token on the wire for any address.
+fn missing_credential(base: &str) -> Option<String> {
+    if host::secret_is_set(&credential_secret(base)) {
+        return None;
+    }
+    Some(format!(
+        "还没有拿到 Apifox 访问令牌：在刚打开的 code2api 插件页的「{TOKEN_GROUP}」里为当前服务器 {base} \
+         单独保存令牌（运行「code2api: 保存当前服务器的 Apifox 令牌」是同一个入口），并允许使用钥匙串。\
+         旧版本的共享令牌字段 apifox_token 已去掉，它不会发给任何服务器。"
+    ))
 }
 
-fn credential_for(base: &str) -> Credential {
-    let name = credential_secret(base);
-    if host::secret_is_set(&name) {
-        return Credential::PerServer(name);
-    }
-    if host::secret_is_set(TOKEN) {
-        return match token_owner() {
-            None => Credential::LegacyUnbound,
-            Some(owner) if owner == base => Credential::Legacy,
-            Some(owner) => Credential::LegacyBoundElsewhere(owner),
-        };
-    }
-    Credential::Missing
-}
-
-fn credential_message(base: &str, credential: &Credential) -> String {
-    match credential {
-        Credential::Missing => format!(
-            "还没有拿到 Apifox 访问令牌：在刚打开的 code2api 插件页里填写 {TOKEN} 并运行\
-             「code2api: 绑定或保存当前服务器的 Apifox 令牌」绑定当前服务器，\
-             或为当前服务器 {base} 单独保存令牌，并允许使用钥匙串"
-        ),
-        Credential::LegacyUnbound => format!(
-            "已保存的旧版 Apifox 令牌（{TOKEN}）还没有绑定服务器地址：它不会发给 {base}。\
-             请先运行「code2api: 绑定或保存当前服务器的 Apifox 令牌」明确绑定，或为当前服务器单独保存令牌"
-        ),
-        Credential::LegacyBoundElsewhere(owner) => format!(
-            "已保存的旧版 Apifox 令牌（{TOKEN}）已绑定到 {owner}：它不会发给当前服务器 {base}。\
-             请为当前服务器运行「code2api: 绑定或保存当前服务器的 Apifox 令牌」单独保存令牌"
-        ),
-        Credential::PerServer(_) | Credential::Legacy => String::new(),
-    }
-}
-
-/// Stops before anything is built or sent when the current normalized server has no credential.
-/// A capability the user never granted reads exactly like an empty token, and the plugin cannot
-/// tell the two apart; the page this opens holds both the field and the switches.
+/// Stops before anything is built or sent when the current normalized server has no token of its own.
+/// A capability the user never granted reads exactly like an empty token, and the plugin cannot tell
+/// the two apart; the page this opens holds both the field and the switches.
 fn ensure_credential(base: &str, mode: Mode) -> Result<(), Error> {
-    let credential = credential_for(base);
-    if credential.ready() {
+    let Some(why) = missing_credential(base) else {
         return Ok(());
-    }
+    };
     if mode == Mode::Live {
-        match credential {
-            Credential::Missing => {
-                let _ = host::open_permissions();
-            }
-            Credential::LegacyUnbound | Credential::LegacyBoundElsewhere(_) => {
-                let _ = host::open_settings(Some(PAGE));
-            }
-            Credential::PerServer(_) | Credential::Legacy => {}
-        }
+        let _ = host::open_permissions();
     }
-    Err(Error::Invalid(credential_message(base, &credential)))
+    Err(Error::Invalid(why))
 }
 
 /// The settings that choose the server, without needing an open project. `Err` carries the
@@ -642,32 +581,13 @@ fn configured_base() -> Result<String, Error> {
     }
 }
 
-/// Explicitly saves or binds a token for the currently configured normalized server. An old shared
-/// token is only bound to one address after the user confirms; other addresses get their own secret
-/// entry, entered here and stored write-only through the host.
-pub fn bind_token() -> Result<String, Error> {
+/// Saves the token the user types for the currently configured normalized server, into that server's
+/// own entry of the secret group. Nothing is read back, and no address is recorded as owning a token
+/// entered elsewhere: upgrading from the shared field means typing the token in again per server.
+pub fn save_token() -> Result<String, Error> {
     let base = configured_base().inspect_err(|_| {
         let _ = host::open_settings(Some(PAGE));
     })?;
-    if host::secret_is_set(TOKEN) {
-        match token_owner() {
-            None => {
-                let question = format!(
-                    "已保存的旧版 Apifox 令牌还没有绑定服务器地址。\n把它绑定到当前服务器 {base}？\n\
-                     绑定后它只会发送到这个地址；切换到别的服务器时需要为那台服务器单独保存令牌。"
-                );
-                if host::confirm("绑定 Apifox 令牌", &question)? {
-                    host::storage::set(LEGACY_OWNER_KEY, &base)
-                        .map_err(|error| Error::Failed(format!("保存令牌绑定失败：{error}")))?;
-                    return Ok(format!("已把已保存的旧版 Apifox 令牌绑定到 {base}；它只会发送到这个地址。"));
-                }
-            }
-            Some(owner) if owner == base => {
-                return Ok(format!("已保存的旧版 Apifox 令牌已经绑定到 {base}。"));
-            }
-            Some(_) => {}
-        }
-    }
     let prompt = format!("为当前服务器 {base} 保存 Apifox 访问令牌（只会发送到这个地址）");
     let Some(typed) = host::input(&prompt, None)? else {
         return Ok("没有保存令牌，当前服务器的凭据未改变。".to_string());
@@ -773,9 +693,8 @@ pub fn open_mapping(scope: &str) -> Result<String, Error> {
 pub fn complete(scope: &str, map: &mut Mapping) -> Result<Vec<String>, Error> {
     let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
-    let credential = credential_for(&settings.base);
-    if !credential.ready() {
-        return Ok(vec![credential_message(&settings.base, &credential)]);
+    if let Some(why) = missing_credential(&settings.base) {
+        return Ok(vec![why]);
     }
     let mut out = Vec::new();
     let mut top = String::new();
@@ -1773,12 +1692,11 @@ impl Settings {
     }
 
     /// Headers every call to Apifox carries, including the placeholder the host fills with the
-    /// token. This is the only place the `Authorization` header is built. The secret name is the
-    /// one for this server; a missing credential falls back to that per-server name rather than to
-    /// the legacy shared token, so no request can ever carry a token bound to a different address.
+    /// token. This is the only place the `Authorization` header is built, and it names this server's
+    /// own entry and nothing else: a server without its own token is stopped by `ensure_credential`
+    /// before a request is ever built, so no placeholder here can be filled from another address.
     fn signed(&self, request: HttpRequest) -> HttpRequest {
-        let secret =
-            credential_for(&self.base).secret().map(str::to_string).unwrap_or_else(|| credential_secret(&self.base));
+        let secret = credential_secret(&self.base);
         request
             .header("Accept", "application/json")
             .header("X-Apifox-Api-Version", API_VERSION)

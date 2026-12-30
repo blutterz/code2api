@@ -114,7 +114,7 @@ cargo run --example routes -- samples/demo-api
   [endpoints-panel.png](docs/screenshots/endpoints-panel.png)
 - 内置规则页（各框架的开关）：[builtin-settings.png](docs/screenshots/builtin-settings.png)，同页往下是
   类型展开层数和重新扫描按钮：[builtin-settings-deep.png](docs/screenshots/builtin-settings-deep.png)
-- 自定义规则页（全局规则文本、Apifox 令牌）：[custom-settings.png](docs/screenshots/custom-settings.png)
+- 自定义规则页（全局规则文本、按服务器保存的 Apifox 令牌）：[custom-settings.png](docs/screenshots/custom-settings.png)
 - 上传时的那几问（右键包 › **code2api: 上传到 Apifox**）：
   [upload-questions.png](docs/screenshots/upload-questions.png)
 - Apifox 对应关系表（底部面板，直接在表里改就是改文件）：[targets-table.png](docs/screenshots/targets-table.png)
@@ -156,7 +156,7 @@ cargo run --example routes -- samples/demo-api
    没保存的修改也算数。
 3. 想拿文档：右键同一个位置选 **code2api: 导出 OpenAPI**，挑一个工程里的位置，写出
    `openapi.json`。这一步不联网、不要令牌。
-4. 想传到 Apifox：先在设置页填好访问令牌，然后右键选 **code2api: 上传到 Apifox**。插件会依次问你项目、
+4. 想传到 Apifox：先在插件详情页为当前服务器保存访问令牌（每台服务器各存一把），然后右键选 **code2api: 上传到 Apifox**。插件会依次问你项目、
    模块、接口目录、数据模型目录、分支，每一项都从 Apifox 现拉的列表里挑，不用记 ID。回答写进工程的
    `.openidea/code2api.toml`，下次同一个模块直接进确认，不再问第二遍。
 5. 想让某个模块传到另一个 Apifox 项目：在底部的 **Apifox 对应关系** 表里选中那一行点「编辑这一行」，
@@ -245,7 +245,9 @@ cargo run --example routes -- samples/demo-api
 | `net:setting:baseUrl` | 访问你填的私有化部署地址 | 私有化地址用不了 |
 
 令牌存在系统钥匙串里，只在请求发出的那一瞬间由 IDE 替换进 `Authorization` 头：插件自己读不到它，也不会
-把它显示到界面、写进文件或配置。另外，源码注释和示例值里如果出现 `{{secret:…}}` 这种字样，IDE 同样会
+把它显示到界面、写进文件或配置。令牌按规范化后的服务地址分开存在 `apifox_servers` 里，请求头只写当前服务器
+那一条的名字：切换私有化部署与公网 SaaS 不会把旧服务器的令牌发给新服务器，当前服务器没存过令牌时上传根本不
+发出请求。另外，源码注释和示例值里如果出现 `{{secret:…}}` 这种字样，IDE 同样会
 换成真实令牌发出去，所以上传前会检查文档内容，遇到就停下说明，改掉那段文字再传。
 
 ## 安装

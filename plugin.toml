@@ -26,17 +26,14 @@ storage = "记住这台机器上人工确认过的 Apifox 落点（服务地址�
 "net:api.apifox.com" = "列出可选的 Apifox 项目，以及上传时调用 Apifox 的开放接口。不授予则只能扫描、不能上传。"
 "net:setting:baseUrl" = "只有选了「私有化部署」才用得上：访问你填写的那台 Apifox 服务器。"
 
-[[contributes.secrets]]
-name = "apifox_token"
-label = "Apifox 访问令牌（旧版共享）"
-description = "Apifox 网页版 › 账户设置 › API 访问令牌。旧版本留下的共享令牌不会自动发给任何服务器：先运行「code2api: 绑定或保存当前服务器的 Apifox 令牌」把它明确绑定到一个服务器地址，或为当前服务器单独保存令牌。"
-
 # One token per normalized Apifox server address, created at runtime. Switching between a private
-# deployment and the public SaaS never carries the old server's token to the new one.
+# deployment and the public SaaS never carries the old server's token to the new one. The pre-0.8
+# shared `apifox_token` field is gone: a value the user replaces there cannot reach any server,
+# because nothing is declared under that name and no request asks the host for it.
 [[contributes.secretGroups]]
 name = "apifox_servers"
 label = "按服务器保存的 Apifox 令牌"
-description = "每台 Apifox 服务器（公网 SaaS 或私有化部署）分开保存令牌。切换服务器后需要为新的服务器单独保存或绑定令牌，旧令牌不会发过去。"
+description = "每台 Apifox 服务器（公网 SaaS 或私有化部署）分开保存令牌，来自 Apifox 网页版 › 账户设置 › API 访问令牌。切换服务器后为新的服务器单独保存一次；旧令牌的字段已移除，任何服务器都拿不到别的服务器的令牌。"
 
 # The page the upload reads its answers from, and where the token field shows up.
 [contributes.settings]
@@ -59,8 +56,8 @@ title = "测试令牌"
 command = "check"
 
 [[contributes.settings.pages.actions]]
-title = "绑定或保存当前服务器令牌"
-command = "bind_token"
+title = "保存当前服务器令牌"
+command = "save_token"
 
 [[contributes.settings.pages.actions]]
 title = "清除全部重来"
@@ -124,8 +121,8 @@ title = "code2api: 测试 Apifox 令牌"
 category = "code2api"
 
 [[contributes.commands]]
-id = "bind_token"
-title = "code2api: 绑定或保存当前服务器的 Apifox 令牌"
+id = "save_token"
+title = "code2api: 保存当前服务器的 Apifox 令牌"
 category = "code2api"
 
 [[contributes.commands]]
@@ -236,7 +233,7 @@ command = "check"
 
 [[contributes.menus]]
 menu = "tools"
-command = "bind_token"
+command = "save_token"
 
 [[contributes.menus]]
 menu = "tools"
