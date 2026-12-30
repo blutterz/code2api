@@ -1,6 +1,6 @@
 [package]
 name = "code2api"
-version = "0.7.6"
+version = "0.8.0"
 edition = "2024"
 publish = false
 
@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 # The guest SDK ships inside the IDE repository. To build against a local checkout instead, put
 # paths = ["<checkout>/sdk/rust/openidea-plugin"] in .cargo/config.toml — it is ignored, because
 # Cargo fails every command when a listed path is missing.
-openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", branch = "main" }
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.64" }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` is what keeps a model's fields in the order the class writes them.
 serde_json = { version = "1", features = ["preserve_order"] }

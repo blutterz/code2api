@@ -18,7 +18,7 @@ env:
   RUST: "1.100.1"
   # openidea-plugin CLI 挂在 IDE 的正式版 release 上。锁 tag，不用 latest：
   # 上游一改清单校验规则，CI 就红了，而我们的代码什么都没动。
-  IDE_TAG: "v0.1.62"
+  IDE_TAG: "v0.1.64"
 
 jobs:
   checks:
