@@ -289,7 +289,8 @@ fn a_selected_controller_narrows_the_upload_and_a_package_widens_it_again() {
     ]);
     mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);
     mock.add_file("core/src/main/java/com/shop/SupplierController.java", SUPPLIER);
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name("https://api.apifox.com").unwrap();
+    mock.set_secret(&token, "tok-1");
     mock.select_paths(&["/project/core/src/main/java/com/shop/SupplierController.java"]);
     mock.answer_next_prompt(Some(&["1024"]));
     mock.answer_next_prompt(Some(&["KEEP_EXISTING"]));

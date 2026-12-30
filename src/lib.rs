@@ -166,6 +166,7 @@ impl Plugin for Code2Api {
                 said
             }
             "check" => apifox::check(&state::scope(ctx)?)?,
+            "bind_token" => apifox::bind_token()?,
             "mapping" => apifox::open_mapping(&state::scope(ctx)?)?,
             "targets" => {
                 host::reveal_view(view::ID)?;

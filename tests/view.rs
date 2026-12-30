@@ -21,7 +21,8 @@ const ANSWERED: &str = "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-o
 fn table() -> MockHost {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(SCOPE));
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name("https://api.apifox.com").unwrap();
+    mock.set_secret(&token, "tok-1");
     mock.add_file(PATH, ANSWERED);
     mock
 }

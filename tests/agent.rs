@@ -77,7 +77,8 @@ const ANSWERED: &str = "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-o
 fn ready(files: &[(&str, &str)]) -> MockHost {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(SCOPE));
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name(SAAS).unwrap();
+    mock.set_secret(&token, "tok-1");
     mock.add_file(PATH, ANSWERED);
     host::storage::set(TRUSTED, &format!("{SAAS}|1024")).unwrap();
     for (path, text) in files {
@@ -154,7 +155,8 @@ fn a_headless_upload_sends_the_paths_it_named_without_asking_anyone() {
 fn a_module_without_a_destination_stops_the_run_and_names_it() {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(SCOPE));
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name(SAAS).unwrap();
+    mock.set_secret(&token, "tok-1");
     // The project is answered, this module's own row is not.
     mock.add_file(
         PATH,
@@ -247,7 +249,8 @@ fn a_listing_names_the_paths_and_the_answers_that_are_still_owed() {
 fn a_module_under_a_parent_row_is_asked_for_its_own_directory() {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(SCOPE));
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name(SAAS).unwrap();
+    mock.set_secret(&token, "tok-1");
     mock.add_file(
         PATH,
         "project = \"1024\"\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\nmoved = \"KEEP\"\n\n\
@@ -497,7 +500,8 @@ fn a_destination_nobody_agreed_to_stops_an_upload_that_cannot_ask() {
 fn a_project_named_in_words_is_refused_once_the_run_knows_its_number() {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(SCOPE));
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name(SAAS).unwrap();
+    mock.set_secret(&token, "tok-1");
     mock.add_file(
         PATH,
         "project = \"宠物店ERP\"\noverwrite = \"AUTO_MERGE\"\nschema-overwrite = \"AUTO_MERGE\"\nmoved = \"KEEP\"\n\n\
@@ -524,7 +528,8 @@ fn a_project_named_in_words_is_refused_once_the_run_knows_its_number() {
 fn a_confirmation_carries_to_another_checkout_of_the_same_repository() {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some("/home/dev/second-shop"));
-    mock.set_secret("apifox_token", "tok-1");
+    let token = code2api::apifox::server_secret_name(SAAS).unwrap();
+    mock.set_secret(&token, "tok-1");
     mock.set_vcs_remotes(&[("origin", "git@github.com:acme/erp.git")]);
     mock.add_file(PATH, ANSWERED);
     mock.add_file("core/src/main/java/com/shop/OperatorController.java", CONTROLLER);

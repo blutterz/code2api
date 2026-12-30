@@ -28,8 +28,15 @@ storage = "记住这台机器上人工确认过的 Apifox 落点（服务地址�
 
 [[contributes.secrets]]
 name = "apifox_token"
-label = "Apifox 访问令牌"
-description = "Apifox 网页版 › 账户设置 › API 访问令牌。只在上传请求的 Authorization 头里使用。选哪个 Apifox 项目、令牌是否可用、上传的去处：这个页面上的四个按钮，或工具菜单里搜 code2api。"
+label = "Apifox 访问令牌（旧版共享）"
+description = "Apifox 网页版 › 账户设置 › API 访问令牌。旧版本留下的共享令牌不会自动发给任何服务器：先运行「code2api: 绑定或保存当前服务器的 Apifox 令牌」把它明确绑定到一个服务器地址，或为当前服务器单独保存令牌。"
+
+# One token per normalized Apifox server address, created at runtime. Switching between a private
+# deployment and the public SaaS never carries the old server's token to the new one.
+[[contributes.secretGroups]]
+name = "apifox_servers"
+label = "按服务器保存的 Apifox 令牌"
+description = "每台 Apifox 服务器（公网 SaaS 或私有化部署）分开保存令牌。切换服务器后需要为新的服务器单独保存或绑定令牌，旧令牌不会发过去。"
 
 # The page the upload reads its answers from, and where the token field shows up.
 [contributes.settings]
@@ -50,6 +57,10 @@ command = "project"
 [[contributes.settings.pages.actions]]
 title = "测试令牌"
 command = "check"
+
+[[contributes.settings.pages.actions]]
+title = "绑定或保存当前服务器令牌"
+command = "bind_token"
 
 [[contributes.settings.pages.actions]]
 title = "清除全部重来"
@@ -110,6 +121,11 @@ category = "code2api"
 [[contributes.commands]]
 id = "check"
 title = "code2api: 测试 Apifox 令牌"
+category = "code2api"
+
+[[contributes.commands]]
+id = "bind_token"
+title = "code2api: 绑定或保存当前服务器的 Apifox 令牌"
 category = "code2api"
 
 [[contributes.commands]]
@@ -217,6 +233,10 @@ command = "project"
 [[contributes.menus]]
 menu = "tools"
 command = "check"
+
+[[contributes.menus]]
+menu = "tools"
+command = "bind_token"
 
 [[contributes.menus]]
 menu = "tools"

@@ -3,7 +3,10 @@
 //! where the host puts it — the plugin builds the header with the literal placeholder and never reads
 //! the secret.
 
-use code2api::apifox::{Outcome, check, choose_project, edit_row, flat, forget_answers, named, open_mapping, upload};
+use code2api::apifox::{
+    Outcome, bind_token, check, choose_project, edit_row, flat, forget_answers, named, open_mapping,
+    server_secret_name, upload,
+};
 use code2api::mapping::{Cell, Mapping, PATH};
 use code2api::openapi::{Built, document};
 use code2api::route::Route;
@@ -11,16 +14,23 @@ use openidea_plugin::{Error, HttpRequest, HttpResponse, host, mock::MockHost};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "tok-1234567890";
+const SAAS: &str = "https://api.apifox.com";
 const GRANTED: &[&str] = &["project.read", "project.write", "storage", "secrets", "vcs.read", "net:api.apifox.com"];
 /// The opened project an upload belongs to: its file holds the answers.
 const SCOPE: &str = "/home/dev/shop";
+
+/// Gives `mock` a token for one server address, stored under that normalized address's own name.
+fn token_for(mock: &MockHost, url: &str, token: &str) {
+    let name = server_secret_name(url).expect("the test URL is a server address");
+    mock.set_secret(&name, token);
+}
 
 /// A mock with `scope` open and the plugin's capabilities granted: the answer file is read and
 /// written inside the opened project, so every upload test needs one.
 fn granted_host(scope: &str) -> MockHost {
     let mock = MockHost::install().with_capabilities(GRANTED);
     mock.set_project_root(Some(scope));
-    mock.set_secret("apifox_token", TOKEN);
+    token_for(&mock, SAAS, TOKEN);
     mock
 }
 
@@ -163,12 +173,21 @@ fn configured(prompts: &[Option<&[&str]>], settings: &[(&str, &str)]) -> MockHos
 fn granted(prompts: &[Option<&[&str]>], settings: &[(&str, &str)], capabilities: &[&str]) -> MockHost {
     let mock = MockHost::install().with_capabilities(capabilities);
     mock.set_project_root(Some(SCOPE));
-    mock.set_secret("apifox_token", TOKEN);
+    token_for(&mock, SAAS, TOKEN);
     for answer in prompts {
         mock.answer_next_prompt(*answer);
     }
     for (key, value) in settings {
         mock.set_setting(key, value);
+    }
+    if settings.contains(&("server", "\"private\"")) {
+        let url = settings
+            .iter()
+            .find(|(key, _)| *key == "baseUrl")
+            .and_then(|(_, value)| serde_json::from_str::<String>(value).ok());
+        if let Some(url) = url.filter(|url| server_secret_name(url).is_some()) {
+            token_for(&mock, &url, TOKEN);
+        }
     }
     mock
 }
@@ -1570,7 +1589,7 @@ fn the_token_appears_in_the_one_header_it_belongs_to() {
 #[test]
 fn a_refused_permission_opens_the_page_where_it_is_granted() {
     let mock = MockHost::install().with_capabilities(&["project.read", "storage", "secrets"]);
-    mock.set_secret("apifox_token", TOKEN);
+    token_for(&mock, SAAS, TOKEN);
     for answer in &ASKS {
         mock.answer_next_prompt(*answer);
     }
@@ -1595,7 +1614,7 @@ fn without_a_token_the_upload_says_where_to_put_it() {
 #[test]
 fn a_token_the_plugin_may_not_read_is_answered_like_a_missing_one() {
     let mock = MockHost::install().with_capabilities(&["project.read", "storage", "net:api.apifox.com"]);
-    mock.set_secret("apifox_token", TOKEN);
+    token_for(&mock, SAAS, TOKEN);
     let error = send(&routes(), "shop").unwrap_err();
     assert!(format!("{error}").contains("钥匙串"), "said: {error}");
     assert_eq!(mock.opened_permissions(), 1);
@@ -1901,4 +1920,221 @@ fn two_rows_on_two_projects_each_answer_from_their_own_lists() {
     );
     // Each batch says which project it reached, by the name its own row carries.
     assert!(said.contains("core → 「演示项目」(2048)") && said.contains("api → 「宠物店ERP」(1024)"), "said: {said}");
+}
+
+#[test]
+fn server_spellings_normalize_to_one_credential_name() {
+    let canonical = server_secret_name("https://api.apifox.com").expect("SaaS is a server");
+    for spelling in [
+        "https://api.apifox.com/",
+        "HTTPS://API.APIFOX.COM",
+        "https://api.apifox.com:443/",
+        "  https://Api.Apifox.Com//  ",
+    ] {
+        assert_eq!(server_secret_name(spelling).as_deref(), Some(canonical.as_str()), "for {spelling:?}");
+    }
+    assert_ne!(server_secret_name("https://api.apifox.com:8443").unwrap(), canonical);
+    assert_ne!(server_secret_name("https://apifox.corp.example").unwrap(), canonical);
+    assert_ne!(
+        server_secret_name("https://apifox.corp.example/sub").unwrap(),
+        server_secret_name("https://apifox.corp.example").unwrap()
+    );
+    assert!(server_secret_name("http://api.apifox.com").is_none());
+    assert!(server_secret_name("https://api.apifox.com?x=1").is_none());
+}
+
+/// An old shared token saved before servers were separated must not be sent anywhere until the user
+/// explicitly binds it. Every entry that could send a request stays silent before that binding.
+#[test]
+fn an_unbound_legacy_token_blocks_checking_listing_and_uploading() {
+    for action in ["check", "project", "upload"] {
+        let mock = MockHost::install().with_capabilities(GRANTED);
+        mock.set_project_root(Some(SCOPE));
+        mock.set_secret("apifox_token", TOKEN);
+        mock.on_fetch(|_| Ok(HttpResponse { status: 401, headers: vec![], body: b"Unauthorized Error".to_vec() }));
+        let error = match action {
+            "check" => format!("{}", check(SCOPE).unwrap_err()),
+            "project" => format!("{}", choose_project(SCOPE).unwrap_err()),
+            _ => format!("{}", send(&routes(), "shop").unwrap_err()),
+        };
+        assert!(error.contains("还没有绑定"), "{action}: {error}");
+        assert!(mock.requests().is_empty(), "{action}: no request carried the unbound token");
+    }
+}
+
+#[test]
+fn explicitly_binding_the_legacy_token_limits_it_to_that_server() {
+    let private = "https://apifox.corp.example";
+    let caps = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
+    let mock = MockHost::install().with_capabilities(caps);
+    mock.set_project_root(Some(SCOPE));
+    mock.set_setting("server", "\"private\"");
+    mock.set_setting("baseUrl", &format!("\"{private}/\""));
+    mock.set_secret("apifox_token", TOKEN);
+    mock.answer_next_prompt(Some(&["ok"]));
+    mock.on_fetch(move |request| {
+        if request.url.starts_with(private) {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"data":{"id":7,"name":"狐哥"}}"#.as_bytes().to_vec(),
+            })
+        } else {
+            Ok(HttpResponse { status: 401, headers: vec![], body: b"Unauthorized Error".to_vec() })
+        }
+    });
+
+    let said = bind_token().unwrap();
+    assert!(said.contains("绑定到 https://apifox.corp.example"), "said: {said}");
+    check(SCOPE).unwrap();
+    let sent = mock.requests().remove(0);
+    assert_eq!(sent.url, format!("{private}/api/v1/current-user"));
+    assert!(
+        sent.headers.iter().any(|(name, value)| name == "Authorization" && value == &format!("Bearer {TOKEN}")),
+        "the bound address gets the old token: {:?}",
+        sent.headers
+    );
+
+    // Switching to SaaS leaves the old token bound to the private address: even a server that answers
+    // 401 must not be handed that token.
+    mock.set_setting("server", "\"saas\"");
+    let before = mock.requests().len();
+    let error = format!("{}", check(SCOPE).unwrap_err());
+    assert!(error.contains("已绑定到 https://apifox.corp.example"), "said: {error}");
+    assert_eq!(mock.requests().len(), before, "no request went to SaaS");
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
+    assert!(error.contains("已绑定到 https://apifox.corp.example"), "said: {error}");
+    assert_eq!(mock.requests().len(), before);
+}
+
+#[test]
+fn a_private_token_is_not_sent_after_switching_to_saas() {
+    let private = "https://apifox.corp.example";
+    let caps = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
+    let mock = MockHost::install().with_capabilities(caps);
+    mock.set_project_root(Some(SCOPE));
+    mock.set_setting("server", "\"private\"");
+    mock.set_setting("baseUrl", &format!("\"{private}\""));
+    token_for(&mock, private, TOKEN);
+    mock.on_fetch(move |request| {
+        if request.url.starts_with(private) {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"data":{"id":7,"name":"狐哥"}}"#.as_bytes().to_vec(),
+            })
+        } else {
+            Ok(HttpResponse { status: 401, headers: vec![], body: b"Unauthorized Error".to_vec() })
+        }
+    });
+
+    check(SCOPE).unwrap();
+    assert_eq!(mock.requests().len(), 1);
+    assert!(mock.requests()[0].url.starts_with(private));
+
+    mock.set_setting("server", "\"saas\"");
+    let error = format!("{}", check(SCOPE).unwrap_err());
+    assert!(error.contains("还没有拿到 Apifox 访问令牌"), "said: {error}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "the 401 the mock would answer was never reached, and no request went to api.apifox.com"
+    );
+
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
+    assert!(error.contains("还没有拿到 Apifox 访问令牌"), "said: {error}");
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn a_saas_token_is_not_sent_after_switching_to_a_private_server() {
+    let private = "https://apifox.corp.example";
+    let caps = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
+    let mock = MockHost::install().with_capabilities(caps);
+    mock.set_project_root(Some(SCOPE));
+    token_for(&mock, SAAS, TOKEN);
+    mock.on_fetch(|_| Ok(HttpResponse { status: 401, headers: vec![], body: b"Unauthorized Error".to_vec() }));
+
+    assert!(check(SCOPE).is_err());
+    assert_eq!(mock.requests().len(), 1);
+    assert!(mock.requests()[0].url.starts_with(SAAS));
+
+    mock.set_setting("server", "\"private\"");
+    mock.set_setting("baseUrl", &format!("\"{private}\""));
+    let error = format!("{}", check(SCOPE).unwrap_err());
+    assert!(error.contains("还没有拿到 Apifox 访问令牌"), "said: {error}");
+    assert_eq!(mock.requests().len(), 1, "the SaaS token never reached the private server");
+
+    let error = format!("{}", send(&routes(), "shop").unwrap_err());
+    assert!(error.contains("还没有拿到 Apifox 访问令牌"), "said: {error}");
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn each_server_keeps_its_own_token_when_switching_back_and_forth() {
+    let private = "https://apifox.corp.example";
+    let caps = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
+    let mock = MockHost::install().with_capabilities(caps);
+    mock.set_project_root(Some(SCOPE));
+    token_for(&mock, SAAS, "saas-token");
+    token_for(&mock, private, "private-token");
+    mock.on_fetch(|_| {
+        Ok(HttpResponse { status: 200, headers: vec![], body: r#"{"data":{"id":7}}"#.as_bytes().to_vec() })
+    });
+
+    let auth = |request: &HttpRequest| {
+        request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Authorization")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default()
+    };
+
+    check(SCOPE).unwrap();
+    assert_eq!(auth(mock.requests().last().unwrap()), "Bearer saas-token");
+
+    mock.set_setting("server", "\"private\"");
+    mock.set_setting("baseUrl", &format!("\"{private}/\""));
+    check(SCOPE).unwrap();
+    let sent = mock.requests().last().unwrap().clone();
+    assert_eq!(sent.url, format!("{private}/api/v1/current-user"));
+    assert_eq!(auth(&sent), "Bearer private-token");
+
+    mock.set_setting("server", "\"saas\"");
+    check(SCOPE).unwrap();
+    let sent = mock.requests().last().unwrap().clone();
+    assert_eq!(sent.url, format!("{SAAS}/api/v1/current-user"));
+    assert_eq!(auth(&sent), "Bearer saas-token");
+}
+
+#[test]
+fn saving_a_new_servers_token_uses_a_separate_secret_entry() {
+    let private = "https://apifox.corp.example";
+    let caps = &[GRANTED, &["net:apifox.corp.example"]].concat()[..];
+    let mock = MockHost::install().with_capabilities(caps);
+    mock.set_project_root(Some(SCOPE));
+    mock.set_setting("server", "\"private\"");
+    mock.set_setting("baseUrl", &format!("\"{private}\""));
+    let name = server_secret_name(private).expect("private URL is a server");
+    assert!(name.starts_with("apifox_servers/"), "it lives in the per-server group: {name}");
+    mock.declare_secret(&name);
+    mock.answer_next_prompt(Some(&["private-tok"]));
+    mock.on_fetch(|_| {
+        Ok(HttpResponse { status: 200, headers: vec![], body: r#"{"data":{"id":7}}"#.as_bytes().to_vec() })
+    });
+
+    let said = bind_token().unwrap();
+    assert!(said.contains("已为 https://apifox.corp.example 保存"), "said: {said}");
+    check(SCOPE).unwrap();
+    let sent = mock.requests().remove(0);
+    assert!(
+        sent.headers.iter().any(|(header, value)| header == "Authorization" && value == "Bearer private-tok"),
+        "the new entry is the token sent: {:?}",
+        sent.headers
+    );
+
+    mock.set_setting("server", "\"saas\"");
+    assert!(check(SCOPE).is_err());
+    assert_eq!(mock.requests().len(), 1, "the private token is not sent to SaaS");
 }

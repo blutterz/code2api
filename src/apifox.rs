@@ -1,7 +1,9 @@
 //! The upload: what the settings say, what the user is asked, what is sent, and what Apifox answered.
 //!
-//! The token never passes through here. The request carries the literal `{{secret:apifox_token}}`
-//! and the host substitutes it on the way out, so no path in this plugin can print or store it.
+//! The token never passes through here. The request carries a literal `{{secret:…}}` placeholder
+//! and the host substitutes it on the way out, so no path in this plugin can print or store it. Each
+//! normalized Apifox server has its own placeholder name; the old shared `apifox_token` is only
+//! usable after the user explicitly binds it to one server address.
 
 use crate::mapping::{self, Cell, Mapping, Row};
 use crate::openapi::Built;
@@ -19,8 +21,13 @@ const SAAS: &str = "https://api.apifox.com";
 /// The open API version every request declares. Apifox answers `422 Invalid Parameter` for a value
 /// it does not serve, and the version it documents as supported is this one.
 const API_VERSION: &str = "2024-03-28";
-/// The secret the user enters under Settings › Plugins.
+/// The legacy shared secret the user enters under Settings › Plugins. It is addressed as a server
+/// credential only after [`LEGACY_OWNER_KEY`] records which normalized server it belongs to.
 const TOKEN: &str = "apifox_token";
+/// The secret group holding one token per normalized server address (API 1.26).
+const TOKEN_GROUP: &str = "apifox_servers";
+/// Storage key naming the one normalized server the legacy [`TOKEN`] is bound to.
+const LEGACY_OWNER_KEY: &str = "apifox-token-server";
 /// How long the import may take before the request gives up: a large document is parsed server-side.
 const TIMEOUT: u32 = 55_000;
 /// How long a token check may take. It answers two small reads, so it should never be the slow part.
@@ -265,8 +272,9 @@ pub fn owed(scope: &str, routes: &[Route]) -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if !host::secret_is_set(TOKEN) {
-        out.push(format!("还没有 Apifox 访问令牌：填在 设置 › 插件 › Code2Api › {PAGE} 页"));
+    let credential = credential_for(&settings.base);
+    if !credential.ready() {
+        out.push(credential_message(&settings.base, &credential));
     }
     let map = settings.map.borrow();
     if !map.project.filled() {
@@ -380,9 +388,9 @@ fn run(
     if routes.is_empty() {
         return Ok("这个范围内没有扫描到接口。".to_string());
     }
-    ensure_token(mode)?;
     let settings = Settings::read(scope, mode)?;
     settings.usable()?;
+    ensure_credential(&settings.base, mode)?;
     let task = host::begin_task("上传接口到 Apifox", true);
     let Some(answers) = settings.answers()? else {
         return settings.halt("已取消上传。");
@@ -502,28 +510,196 @@ fn told(batches: &[Batch], which: fn(&Batch) -> &Vec<String>, why: &str) -> usiz
     said.len()
 }
 
-/// Stops before anything is built when the token is not there to send. A capability the user never
-/// granted reads exactly like an empty token, and the plugin cannot tell the two apart; the page
-/// this opens holds both the field and the switches — which is only worth opening for someone who is
-/// looking at the window, so a headless run says the same thing in its answer instead.
-fn ensure_token(mode: Mode) -> Result<(), Error> {
+/// Which credential a normalized server address resolves to. The old shared token is never sent
+/// merely because it exists: it only counts for the one address the user explicitly bound it to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Credential {
+    PerServer(String),
+    Legacy,
+    LegacyUnbound,
+    LegacyBoundElsewhere(String),
+    Missing,
+}
+
+impl Credential {
+    fn secret(&self) -> Option<&str> {
+        match self {
+            Self::PerServer(name) => Some(name),
+            Self::Legacy => Some(TOKEN),
+            _ => None,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.secret().is_some()
+    }
+}
+
+/// The secret name for one normalized server address. The entry is a stable readable slug plus a
+/// 64-bit hash, because a secret group entry must be a short lower-case item id.
+fn credential_secret(base: &str) -> String {
+    format!("{TOKEN_GROUP}/{}", server_entry(base))
+}
+
+fn server_entry(base: &str) -> String {
+    let mut slug = String::new();
+    for ch in base.strip_prefix("https://").unwrap_or(base).chars() {
+        let ch = ch.to_ascii_lowercase();
+        if ch.is_ascii_alphanumeric() || ch == '.' {
+            slug.push(ch);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches(['-', '.']);
+    let slug = if slug.is_empty() { "server" } else { slug };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in base.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{slug}-{hash:016x}")
+}
+
+/// The per-server secret placeholder name for `url`, exposed so tests and callers can prepare or
+/// inspect the entry without knowing the hash spelling.
+pub fn server_secret_name(url: &str) -> Option<String> {
+    server_of(url).map(|base| credential_secret(&base))
+}
+
+fn token_owner() -> Option<String> {
+    remembered(LEGACY_OWNER_KEY).and_then(|owner| server_of(&owner))
+}
+
+fn credential_for(base: &str) -> Credential {
+    let name = credential_secret(base);
+    if host::secret_is_set(&name) {
+        return Credential::PerServer(name);
+    }
     if host::secret_is_set(TOKEN) {
+        return match token_owner() {
+            None => Credential::LegacyUnbound,
+            Some(owner) if owner == base => Credential::Legacy,
+            Some(owner) => Credential::LegacyBoundElsewhere(owner),
+        };
+    }
+    Credential::Missing
+}
+
+fn credential_message(base: &str, credential: &Credential) -> String {
+    match credential {
+        Credential::Missing => format!(
+            "还没有拿到 Apifox 访问令牌：在刚打开的 code2api 插件页里填写 {TOKEN} 并运行\
+             「code2api: 绑定或保存当前服务器的 Apifox 令牌」绑定当前服务器，\
+             或为当前服务器 {base} 单独保存令牌，并允许使用钥匙串"
+        ),
+        Credential::LegacyUnbound => format!(
+            "已保存的旧版 Apifox 令牌（{TOKEN}）还没有绑定服务器地址：它不会发给 {base}。\
+             请先运行「code2api: 绑定或保存当前服务器的 Apifox 令牌」明确绑定，或为当前服务器单独保存令牌"
+        ),
+        Credential::LegacyBoundElsewhere(owner) => format!(
+            "已保存的旧版 Apifox 令牌（{TOKEN}）已绑定到 {owner}：它不会发给当前服务器 {base}。\
+             请为当前服务器运行「code2api: 绑定或保存当前服务器的 Apifox 令牌」单独保存令牌"
+        ),
+        Credential::PerServer(_) | Credential::Legacy => String::new(),
+    }
+}
+
+/// Stops before anything is built or sent when the current normalized server has no credential.
+/// A capability the user never granted reads exactly like an empty token, and the plugin cannot
+/// tell the two apart; the page this opens holds both the field and the switches.
+fn ensure_credential(base: &str, mode: Mode) -> Result<(), Error> {
+    let credential = credential_for(base);
+    if credential.ready() {
         return Ok(());
     }
     if mode == Mode::Live {
-        let _ = host::open_permissions();
+        match credential {
+            Credential::Missing => {
+                let _ = host::open_permissions();
+            }
+            Credential::LegacyUnbound | Credential::LegacyBoundElsewhere(_) => {
+                let _ = host::open_settings(Some(PAGE));
+            }
+            Credential::PerServer(_) | Credential::Legacy => {}
+        }
     }
-    Err(Error::Invalid(format!(
-        "还没有拿到 Apifox 访问令牌：在刚打开的 code2api 插件页里填写 {TOKEN}，并允许使用钥匙串"
-    )))
+    Err(Error::Invalid(credential_message(base, &credential)))
+}
+
+/// The settings that choose the server, without needing an open project. `Err` carries the
+/// normalization error for an unusable private address.
+fn configured_base() -> Result<String, Error> {
+    let url = trimmed("baseUrl");
+    let private = host::setting_string("server").as_deref() == Some("private");
+    match (private, server_of(&url)) {
+        (true, Some(base)) => Ok(base),
+        (true, None) => Err(unusable_error(&url)),
+        (false, _) => Ok(SAAS.to_string()),
+    }
+}
+
+/// Explicitly saves or binds a token for the currently configured normalized server. An old shared
+/// token is only bound to one address after the user confirms; other addresses get their own secret
+/// entry, entered here and stored write-only through the host.
+pub fn bind_token() -> Result<String, Error> {
+    let base = configured_base().inspect_err(|_| {
+        let _ = host::open_settings(Some(PAGE));
+    })?;
+    if host::secret_is_set(TOKEN) {
+        match token_owner() {
+            None => {
+                let question = format!(
+                    "已保存的旧版 Apifox 令牌还没有绑定服务器地址。\n把它绑定到当前服务器 {base}？\n\
+                     绑定后它只会发送到这个地址；切换到别的服务器时需要为那台服务器单独保存令牌。"
+                );
+                if host::confirm("绑定 Apifox 令牌", &question)? {
+                    host::storage::set(LEGACY_OWNER_KEY, &base)
+                        .map_err(|error| Error::Failed(format!("保存令牌绑定失败：{error}")))?;
+                    return Ok(format!("已把已保存的旧版 Apifox 令牌绑定到 {base}；它只会发送到这个地址。"));
+                }
+            }
+            Some(owner) if owner == base => {
+                return Ok(format!("已保存的旧版 Apifox 令牌已经绑定到 {base}。"));
+            }
+            Some(_) => {}
+        }
+    }
+    let prompt = format!("为当前服务器 {base} 保存 Apifox 访问令牌（只会发送到这个地址）");
+    let Some(typed) = host::input(&prompt, None)? else {
+        return Ok("没有保存令牌，当前服务器的凭据未改变。".to_string());
+    };
+    let token = typed.trim();
+    if token.is_empty() {
+        return Err(Error::Invalid("Apifox 访问令牌不能为空".to_string()));
+    }
+    let name = credential_secret(&base);
+    host::secret_set(&name, token).map_err(|error| match error {
+        Error::Denied(_) => {
+            let _ = host::open_permissions();
+            Error::Failed(format!("没有保存令牌的权限：在刚打开的权限页里允许使用钥匙串后重试（{error}）"))
+        }
+        other => Error::Failed(format!("保存 {base} 的令牌失败：{other}")),
+    })?;
+    Ok(format!("已为 {base} 保存 Apifox 访问令牌；它只会发送到这个地址。"))
+}
+
+fn unusable_error(url: &str) -> Error {
+    if url.is_empty() {
+        return Error::Invalid("「私有化部署」的服务器地址还没填：填成 https://apifox.example.com".to_string());
+    }
+    Error::Invalid(format!("「私有化部署」的服务器地址 {url:?} 不是一个 https 地址：填成 https://apifox.example.com"))
 }
 
 /// Checks the token the way the command means: is it accepted, and can this project's
 /// Apifox project be reached with it? Two small reads, and nothing is written either way.
 pub fn check(scope: &str) -> Result<String, Error> {
-    ensure_token(Mode::Live)?;
     let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
+    ensure_credential(&settings.base, Mode::Live)?;
     let me = settings.get("/api/v1/current-user", None)?;
     let named = ["name", "nickname"]
         .iter()
@@ -555,9 +731,9 @@ pub fn check(scope: &str) -> Result<String, Error> {
 
 /// Which Apifox project this workspace uploads to.
 pub fn choose_project(scope: &str) -> Result<String, Error> {
-    ensure_token(Mode::Live)?;
     let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
+    ensure_credential(&settings.base, Mode::Live)?;
     let before = settings.chosen();
     let chosen = settings.pick_project(before.as_deref())?;
     if let Some(id) = chosen.as_deref() {
@@ -595,11 +771,12 @@ pub fn open_mapping(scope: &str) -> Result<String, Error> {
 /// carries is left exactly as written — that is what a directory this project has yet to build looks
 /// like, and the upload creates it. The lines out say which answers stayed words, for the table to say.
 pub fn complete(scope: &str, map: &mut Mapping) -> Result<Vec<String>, Error> {
-    if !host::secret_is_set(TOKEN) {
-        return Ok(vec!["没有 Apifox 令牌：名字对不出 ID，先按你写的留着".to_string()]);
-    }
     let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
+    let credential = credential_for(&settings.base);
+    if !credential.ready() {
+        return Ok(vec![credential_message(&settings.base, &credential)]);
+    }
     let mut out = Vec::new();
     let mut top = String::new();
     if map.project.filled() {
@@ -667,9 +844,9 @@ pub fn complete(scope: &str, map: &mut Mapping) -> Result<Vec<String>, Error> {
 /// already had are then replaced rather than left alone, which is the difference between this and an
 /// upload. `Ok(None)` is a question the person closed.
 pub fn edit_row(scope: &str, map: &mut Mapping, at: usize) -> Result<Option<String>, Error> {
-    ensure_token(Mode::Live)?;
     let settings = Settings::read(scope, Mode::Live)?;
     settings.usable()?;
+    ensure_credential(&settings.base, Mode::Live)?;
     if at >= map.rows.len() {
         return Err(Error::Failed("这一行已经不在了：按「重新读取」再看一次".to_string()));
     }
@@ -1596,12 +1773,16 @@ impl Settings {
     }
 
     /// Headers every call to Apifox carries, including the placeholder the host fills with the
-    /// token. This is the only place the `Authorization` header is built.
+    /// token. This is the only place the `Authorization` header is built. The secret name is the
+    /// one for this server; a missing credential falls back to that per-server name rather than to
+    /// the legacy shared token, so no request can ever carry a token bound to a different address.
     fn signed(&self, request: HttpRequest) -> HttpRequest {
+        let secret =
+            credential_for(&self.base).secret().map(str::to_string).unwrap_or_else(|| credential_secret(&self.base));
         request
             .header("Accept", "application/json")
             .header("X-Apifox-Api-Version", API_VERSION)
-            .header("Authorization", &format!("Bearer {{{{secret:{TOKEN}}}}}"))
+            .header("Authorization", &format!("Bearer {{{{secret:{secret}}}}}"))
     }
 }
 
@@ -2368,10 +2549,58 @@ fn host_of(url: &str) -> String {
 }
 
 /// The server an address names: https, with something that reads as a host after it. The token
-/// rides on every request, so plain http and half-typed addresses are not servers.
+/// rides on every request, so plain http and half-typed addresses are not servers. The normalized
+/// spelling is the credential key: scheme and host are case-insensitive, a default `:443` is
+/// dropped, and trailing slashes on the path do not distinguish two addresses.
 fn server_of(url: &str) -> Option<String> {
-    let host = url.strip_prefix("https://")?.split(['/', '?']).next()?;
-    (host.contains('.') && !host.chars().any(char::is_whitespace)).then(|| url.trim_end_matches('/').to_string())
+    let url = url.trim();
+    if !url.as_bytes().get(..8)?.eq_ignore_ascii_case(b"https://") {
+        return None;
+    }
+    let rest = url.get(8..)?;
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('[')
+        || authority.contains(']')
+        || tail.contains('?')
+        || tail.contains('#')
+    {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || !host.contains('.')
+        || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return None;
+    }
+    let port = match port {
+        Some(raw) => {
+            if raw.is_empty() || !raw.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let port: u16 = raw.parse().ok()?;
+            if port == 0 {
+                return None;
+            }
+            (port != 443).then_some(port)
+        }
+        None => None,
+    };
+    let mut base = format!("https://{}", host.to_ascii_lowercase());
+    if let Some(port) = port {
+        base.push_str(&format!(":{port}"));
+    }
+    base.push_str(tail.trim_end_matches('/'));
+    Some(base)
 }
 
 /// Apifox's own reason for a refusal. It answers a refused call with `{"errorMessage": …}`, but a
